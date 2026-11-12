@@ -6,6 +6,7 @@ import {
 import { walk, applyPlan, removeEmptyDirs, readTextFile, writeFileData, ensureWritePermission, moveFile, getDir } from './fsops.js';
 import { readAll, readTrack, loadCover } from './scan.js';
 import { readPlaylistRows, matchPlaylist, buildM3u, missingList } from './playlists.js';
+import { mountPlayer, playerDebug } from './player.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('tag-dialog');
@@ -107,7 +108,7 @@ async function needWrite() {
 // ---------- render ----------
 function render() {
   if (!state.root) return renderConnect();
-  const views = { albums: renderAlbums, playlists: renderPlaylists, organize: renderOrganize, health: renderHealth, settings: renderSettings };
+  const views = { albums: renderAlbums, playlists: renderPlaylists, preview: renderPreview, organize: renderOrganize, health: renderHealth, settings: renderSettings };
   app.innerHTML = shell((views[state.view] || renderAlbums)());
   afterRender();
 }
@@ -156,6 +157,7 @@ function shell(content) {
   const nav = [
     ['albums', 'Albums'],
     ['playlists', 'Playlists'],
+    ['preview', 'Player preview'],
     ['organize', 'Organize folders'],
     ['health', 'Library health', state.issues.length],
     ['settings', 'Player settings'],
@@ -394,6 +396,38 @@ function downloadText(name, text, type = 'text/plain') {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+// ----- Player preview -----
+function renderPreview() {
+  const btn = (key, label, sub) => `<button type="button" class="pk" data-key="${key}" aria-label="${label}"><span>${label}</span>${sub ? `<small>${sub}</small>` : ''}</button>`;
+  return `
+    <div class="head"><div><h1>Player preview</h1>
+      <div class="sub" style="max-width:720px">A stand-in for the Echo Mini's 170×320 screen, browsing this folder the way RECHO does and playing real audio. It isn't the real firmware: screens and colours are approximate.</div></div></div>
+    <div class="preview-wrap">
+      <div class="pdevice" id="device">
+        <div class="ps-bezel"><div class="ps-screen" role="img" aria-label="Player screen"></div></div>
+        <div class="pk-grid">
+          ${btn('back', 'Back')}${btn('menu', 'Menu')}${btn('play', 'Play')}
+          ${btn('down', 'Vol −')}${btn('up', 'Vol +')}${btn('power', 'Power')}
+        </div>
+      </div>
+      <div class="card" style="flex:1 1 320px;display:flex;flex-direction:column;gap:14px;min-width:0">
+        <h2>Buttons</h2>
+        <p class="muted" style="margin:0;font-size:14px">Click for a press, hold for half a second for a hold. The keyboard works too.</p>
+        <div class="table-wrap" style="border:0;background:none"><table style="min-width:0">
+          <thead><tr><th>Button</th><th>Press</th><th>Hold</th></tr></thead>
+          <tbody>
+            <tr><td><b>Menu</b> <span class="mono faint">M</span></td><td>Files ↔ Now playing</td><td>Main menu</td></tr>
+            <tr><td><b>Back</b> <span class="mono faint">Esc</span></td><td>Up a folder · previous track</td><td>Change play mode</td></tr>
+            <tr><td><b>Play</b> <span class="mono faint">Enter</span></td><td>Open · play · pause</td><td>Play whole folder · next track</td></tr>
+            <tr><td><b>Vol +/−</b> <span class="mono faint">↑ ↓</span></td><td>Move selection · volume</td><td>Jump by letter · repeat</td></tr>
+            <tr><td><b>Power</b> <span class="mono faint">P</span></td><td>Screen on/off</td><td>Power off</td></tr>
+          </tbody>
+        </table></div>
+        <p class="faint" style="margin:0;font-size:13px">With the screen off, hold Play for the next track and Back for the previous one. Volume moves in 1 dB steps and stops at −10 dB, like RECHO. The microSD entry is a placeholder.</p>
+      </div>
+    </div>`;
+}
+
 // ----- Organize -----
 function currentPlan() {
   return planMoves(state.tracks, state.pattern, { unsupportedDir: state.moveUnsupported ? '_Unsupported' : null });
@@ -513,6 +547,8 @@ function afterRender() {
   }
   document.getElementById('opt-unsupported')?.addEventListener('change', (e) => { state.moveUnsupported = e.target.checked; render(); });
   document.getElementById('opt-clean')?.addEventListener('change', (e) => { state.cleanEmpty = e.target.checked; });
+  const device = document.getElementById('device');
+  if (device) mountPlayer(device, { getTracks: () => state.tracks, rootName: state.root?.name || 'Internal' });
 
   // Lazy cover art
   const els = [...document.querySelectorAll('[data-cover]')];
@@ -742,4 +778,4 @@ render();
 
 // Lets automated tests (and the browser console) open a folder handle directly, e.g. one from
 // navigator.storage.getDirectory(). Not used by the normal UI.
-window.echoLibrary = { open: (handle) => scan(handle) };
+window.echoLibrary = { open: (handle) => scan(handle), player: playerDebug };
