@@ -1,0 +1,22 @@
+{
+  "name": "echo-library",
+  "version": "0.1.0",
+  "description": "Visual library manager for the Snowsky Echo Mini running RECHO firmware",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "serve dist -s -l tcp://0.0.0.0:${PORT:-3000}",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "music-metadata": "^12.5.0",
+    "serve": "^14.2.7",
+    "vite": "^8.3.8"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,82 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { buildPath, planMoves, detectIssues, sanitizeSegment, groupAlbums, naturalCompare } from '../src/rules.js';
+
+let id = 0;
+const T = (path, tags = {}, format = {}) => {
+  const slash = path.lastIndexOf('/');
+  return { id: ++id, path, name: path.slice(slash + 1), dir: slash >= 0 ? path.slice(0, slash) : '', size: 1, tags, format, error: null };
+};
+
+test('sanitizeSegment strips FAT-illegal characters and trailing dots', () => {
+  assert.equal(sanitizeSegment('AC/DC: Live?'), 'AC_DC_ Live_');
+  assert.equal(sanitizeSegment('Album...  '), 'Album');
+  assert.equal(sanitizeSegment(''), '_');
+});
+
+test('buildPath fills tokens, pads track numbers, keeps extension', () => {
+  const t = T('x/a.flac', { artist: 'A', album: 'B', title: 'C', track: 3 });
+  assert.equal(buildPath('{albumartist}/{album}/{track:02} - {title}', t), 'A/B/03 - C.flac');
+});
+
+test('buildPath uses album artist when present and tidies missing track numbers', () => {
+  const t = T('y.mp3', { artist: 'Guest', albumartist: 'Various Artists', album: 'Comp', title: 'Song' });
+  assert.equal(buildPath('{albumartist}/{album}/{track:02} - {title}', t), 'Various Artists/Comp/Song.mp3');
+});
+
+test('buildPath falls back to file name and Unknown values', () => {
+  const t = T('dl/My Song.mp3', {});
+  assert.equal(buildPath('{albumartist}/{album}/{track:02} - {title}', t), 'Unknown Artist/Unknown Album/My Song.mp3');
+});
+
+test('planMoves skips files already in place and resolves collisions', () => {
+  const a = T('A/B/01 - C.flac', { artist: 'A', album: 'B', title: 'C', track: 1 });
+  const b = T('loose/c.flac', { artist: 'A', album: 'B', title: 'C', track: 1 });
+  const plan = planMoves([a, b], '{albumartist}/{album}/{track:02} - {title}');
+  assert.equal(plan.length, 1);
+  assert.equal(plan[0].to, 'A/B/01 - C (2).flac');
+});
+
+test('planMoves sends unplayable formats to _Unsupported', () => {
+  const m = T('x/intro.m4a', {});
+  const plan = planMoves([m], '{album}/{title}');
+  assert.deepEqual(plan.map((p) => p.to), ['_Unsupported/intro.m4a']);
+  assert.equal(planMoves([m], '{album}/{title}', { unsupportedDir: null }).length, 0);
+});
+
+test('detectIssues finds each kind', () => {
+  const tracks = [
+    T('a/intro.opus'),
+    T('a/notags.flac', {}),
+    T('b/1 - One.flac', { artist: 'X', album: 'Y', title: 'One', track: 1 }, { duration: 200 }),
+    T('b/2 - Two.flac', { artist: 'X', album: 'Y', title: 'Two', track: 2 }, { duration: 180 }),
+    T('dupe/one.mp3', { artist: 'x', album: 'Y', title: 'one ', track: 1 }, { duration: 201 }),
+    // out of order: "B side" sorts before "Z first" by name but is track 2
+    T('c/B side.flac', { artist: 'Q', album: 'R', title: 'B', track: 2 }),
+    T('c/Z first.flac', { artist: 'Q', album: 'R', title: 'Z', track: 1 }),
+    T('d/hi.flac', { artist: 'H', album: 'H', title: 'H', track: 1 }, { sampleRate: 384000 }),
+  ];
+  const issues = detectIssues(tracks);
+  const kinds = (p) => issues.filter((i) => i.track.path === p).map((i) => i.kind).sort();
+  assert.deepEqual(kinds('a/intro.opus'), ['unplayable']);
+  assert.deepEqual(kinds('a/notags.flac'), ['missing-tags']);
+  assert.deepEqual(kinds('dupe/one.mp3'), ['duplicate']); // FLAC copy is kept
+  assert.deepEqual(kinds('b/1 - One.flac'), []);
+  assert.deepEqual(kinds('c/B side.flac'), ['out-of-order']);
+  assert.deepEqual(kinds('d/hi.flac'), ['unplayable']);
+});
+
+test('natural sort treats track2 before track10', () => {
+  assert.ok(naturalCompare('track2.flac', 'track10.flac') < 0);
+});
+
+test('groupAlbums groups by album artist + album and orders tracks', () => {
+  const albums = groupAlbums([
+    T('x/2.flac', { artist: 'A', album: 'B', title: 'two', track: 2 }),
+    T('y/1.flac', { artist: 'A', album: 'b', title: 'one', track: 1 }),
+    T('z/loose.mp3', {}),
+  ]);
+  assert.equal(albums.length, 2);
+  const ab = albums.find((a) => a.tracks.length === 2);
+  assert.deepEqual(ab.tracks.map((t) => t.tags.title), ['one', 'two']);
+});
