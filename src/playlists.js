@@ -1,0 +1,156 @@
+// Pure logic for importing playlists (Exportify CSV or pasted lists) and matching them to local files.
+// Tested in test/playlists.test.js.
+
+import { naturalCompare } from './rules.js';
+
+/** RFC 4180-style CSV parser: quoted fields, escaped quotes, newlines inside quotes. */
+export function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let i = 0;
+  let inQuotes = false;
+  text = text.replace(/^﻿/, '');
+  while (i < text.length) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { field += '"'; i += 2; continue; }
+        inQuotes = false; i++; continue;
+      }
+      field += c; i++; continue;
+    }
+    if (c === '"') { inQuotes = true; i++; continue; }
+    if (c === ',') { row.push(field); field = ''; i++; continue; }
+    if (c === '\r') { i++; continue; }
+    if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; i++; continue; }
+    field += c; i++;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows.filter((r) => r.some((f) => f.trim() !== ''));
+}
+
+function findCol(header, ...names) {
+  const h = header.map((x) => x.trim().toLowerCase());
+  for (const n of names) {
+    const i = h.indexOf(n.toLowerCase());
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+
+/**
+ * Turn an Exportify CSV (or a plain "Artist - Title" list, one per line) into
+ * [{ title, artists: [], album, durationMs }].
+ */
+export function readPlaylistRows(text) {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  const firstLine = trimmed.split(/\r?\n/, 1)[0];
+  const looksCsv = /track name/i.test(firstLine) && firstLine.includes(',');
+  if (looksCsv) {
+    const rows = parseCsv(trimmed);
+    const header = rows.shift();
+    const ti = findCol(header, 'Track Name', 'Name', 'Title');
+    const ai = findCol(header, 'Artist Name(s)', 'Artist Name', 'Artist Names', 'Artists', 'Artist');
+    const ali = findCol(header, 'Album Name', 'Album');
+    const di = findCol(header, 'Duration (ms)', 'Track Duration (ms)', 'Duration');
+    if (ti < 0) throw new Error('This CSV has no "Track Name" column.');
+    return rows
+      .map((r) => ({
+        title: (r[ti] || '').trim(),
+        // Exportify separates multiple artists with ";" (older versions use ",").
+        artists: ai >= 0 ? (r[ai] || '').split(/\s*[;,]\s*/).map((s) => s.trim()).filter(Boolean) : [],
+        album: ali >= 0 ? (r[ali] || '').trim() : '',
+        durationMs: di >= 0 ? Number(r[di]) || null : null,
+      }))
+      .filter((r) => r.title);
+  }
+  // Plain list: "Artist - Title" or just "Title".
+  return trimmed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+    const m = line.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+    return m ? { title: m[2].trim(), artists: [m[1].trim()], album: '', durationMs: null } : { title: line, artists: [], album: '', durationMs: null };
+  });
+}
+
+/** Normalise a title for matching: drops accents, "feat." credits, remaster/version notes and punctuation. */
+export function normTitle(s) {
+  return String(s || '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[([](?:feat|ft|with|featuring)\.?\s[^)\]]*[)\]]/g, ' ')
+    .replace(/\s(?:feat|ft|featuring)\.?\s.*$/, ' ')
+    .replace(/\s[-–—]\s.*(?:remaster|version|edit|mix|live|mono|stereo|bonus|demo|acoustic|radio).*$/, ' ')
+    .replace(/[([][^)\]]*(?:remaster|version|edit|mono|stereo|bonus|deluxe)[^)\]]*[)\]]/g, ' ')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function normArtist(s) {
+  return String(s || '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/^the\s+/, '')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Match playlist rows to local tracks.
+ * Returns [{ row, track|null, status: 'found' | 'likely' | 'missing' }].
+ * found  = same title and a shared artist
+ * likely = same title, artist doesn't match but it's the only file with that title and length is close
+ */
+export function matchPlaylist(rows, tracks) {
+  const byTitle = new Map();
+  for (const t of tracks) {
+    const k = normTitle(t.tags?.title || t.name.replace(/\.[^.]+$/, '').replace(/^\d+[\s._-]*/, ''));
+    if (!k) continue;
+    if (!byTitle.has(k)) byTitle.set(k, []);
+    byTitle.get(k).push(t);
+  }
+  return rows.map((row) => {
+    const cands = byTitle.get(normTitle(row.title)) || [];
+    if (!cands.length) return { row, track: null, status: 'missing' };
+    const rowArtists = row.artists.map(normArtist).filter(Boolean);
+    const durDiff = (t) => (row.durationMs && t.format?.duration ? Math.abs(t.format.duration - row.durationMs / 1000) : 0);
+    const artistOk = (t) => {
+      if (!rowArtists.length) return true;
+      const local = `${normArtist(t.tags?.artist)} | ${normArtist(t.tags?.albumartist)}`;
+      return rowArtists.some((a) => a && local.includes(a));
+    };
+    const rowAlbum = normTitle(row.album);
+    const albumOk = (t) => (rowAlbum && normTitle(t.tags?.album) === rowAlbum ? 1 : 0);
+    const quality = (t) => (t.format?.lossless ? 1e7 : 0) + (t.format?.bitrate || 0);
+    const close = (t) => (durDiff(t) <= 3 ? 0 : durDiff(t));
+    const good = cands.filter(artistOk).sort((a, b) =>
+      albumOk(b) - albumOk(a) || close(a) - close(b) || quality(b) - quality(a) || naturalCompare(a.path, b.path));
+    if (good.length) return { row, track: good[0], status: 'found' };
+    if (cands.length === 1 && (!row.durationMs || durDiff(cands[0]) <= 3)) return { row, track: cands[0], status: 'likely' };
+    return { row, track: null, status: 'missing' };
+  });
+}
+
+/** Build an extended M3U playlist. Paths are relative to the folder the playlist is saved in. */
+export function buildM3u(name, matches) {
+  const lines = ['#EXTM3U', `#PLAYLIST:${name}`];
+  for (const m of matches) {
+    if (!m.track) continue;
+    const secs = Math.round(m.track.format?.duration || (m.row.durationMs || 0) / 1000) || -1;
+    const artist = m.track.tags?.artist || m.row.artists.join(', ');
+    const title = m.track.tags?.title || m.row.title;
+    lines.push(`#EXTINF:${secs},${artist ? artist + ' - ' : ''}${title}`);
+    lines.push(m.track.path);
+  }
+  return lines.join('\r\n') + '\r\n';
+}
+
+/** Plain-text list of songs that weren't found, "Artist - Title" per line. */
+export function missingList(matches) {
+  return matches
+    .filter((m) => m.status === 'missing')
+    .map((m) => (m.row.artists.length ? `${m.row.artists.join(', ')} - ${m.row.title}` : m.row.title))
+    .join('\n');
+}

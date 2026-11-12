@@ -5,6 +5,7 @@ import {
 } from './rules.js';
 import { walk, applyPlan, removeEmptyDirs, readTextFile, writeFileData, ensureWritePermission, moveFile, getDir } from './fsops.js';
 import { readAll, readTrack, loadCover } from './scan.js';
+import { readPlaylistRows, matchPlaylist, buildM3u, missingList } from './playlists.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('tag-dialog');
@@ -31,7 +32,17 @@ const state = {
   cleanEmpty: true,
   busy: false,
   cfg: null,
+  playlists: loadPlaylists(),
+  playlist: null, // selected playlist id
+  plFilter: 'all',
 };
+
+function loadPlaylists() {
+  try { return JSON.parse(localStorage.getItem('echo.playlists') || '[]'); } catch { return []; }
+}
+function savePlaylists() {
+  try { localStorage.setItem('echo.playlists', JSON.stringify(state.playlists)); } catch { toast('Couldn’t save playlists in this browser.'); }
+}
 const covers = new Map(); // album key -> object URL | null
 
 // ---------- helpers ----------
@@ -96,7 +107,7 @@ async function needWrite() {
 // ---------- render ----------
 function render() {
   if (!state.root) return renderConnect();
-  const views = { albums: renderAlbums, organize: renderOrganize, health: renderHealth, settings: renderSettings };
+  const views = { albums: renderAlbums, playlists: renderPlaylists, organize: renderOrganize, health: renderHealth, settings: renderSettings };
   app.innerHTML = shell((views[state.view] || renderAlbums)());
   afterRender();
 }
@@ -144,6 +155,7 @@ function shell(content) {
   const total = state.tracks.reduce((s, t) => s + t.size, 0);
   const nav = [
     ['albums', 'Albums'],
+    ['playlists', 'Playlists'],
     ['organize', 'Organize folders'],
     ['health', 'Library health', state.issues.length],
     ['settings', 'Player settings'],
@@ -255,6 +267,131 @@ function renderAlbumDetail() {
       }).join('')}</tbody>
     </table></div>
     <div class="tools"><button class="btn" data-edit-album="${esc(a.key)}">Edit album tags for all tracks</button></div>`;
+}
+
+// ----- Playlists -----
+function playlistMatches(pl) {
+  return matchPlaylist(pl.rows, state.tracks.filter((t) => PLAYABLE_EXT.has(extOf(t.name))));
+}
+
+function renderPlaylists() {
+  const importTools = `
+    <div class="tools">
+      <button class="btn" data-action="paste-playlist">Paste a list</button>
+      <button class="btn primary" data-action="import-playlist">Import Spotify CSV</button>
+      <input type="file" id="pl-file" accept=".csv,.txt,text/csv,text/plain" hidden>
+    </div>`;
+  const pl = state.playlists.find((p) => p.id === state.playlist);
+  if (!pl) {
+    return `
+      <div class="head"><div><h1>Playlists</h1>
+        <div class="sub" style="max-width:720px">Import a playlist, see which songs are already in this folder, and save it as an <span class="mono">.m3u</span> playlist file.</div></div>${importTools}</div>
+      <div class="card" style="display:flex;flex-direction:column;gap:10px">
+        <h2>Getting a playlist out of Spotify</h2>
+        <ol class="steps">
+          <li><span class="n">1</span><span>Open <a href="https://exportify.app/" target="_blank" rel="noopener">exportify.app</a> and sign in with Spotify (read-only).</span></li>
+          <li><span class="n">2</span><span>Click <b>Export</b> next to a playlist to download its CSV file.</span></li>
+          <li><span class="n">3</span><span>Click <b>Import Spotify CSV</b> here and pick that file. Or paste lines like <span class="mono">Artist - Title</span>.</span></li>
+        </ol>
+      </div>
+      ${state.playlists.length ? `<div class="grid">${state.playlists.map((p) => {
+        const m = playlistMatches(p);
+        const have = m.filter((x) => x.track).length;
+        const pct = m.length ? Math.round((have / m.length) * 100) : 0;
+        return `<button class="album card" data-playlist="${esc(p.id)}" style="padding:18px;gap:8px">
+          <span class="t" style="font-size:16px">${esc(p.name)}</span>
+          <span class="a">${have} of ${m.length} songs in this folder</span>
+          <div class="progress"><div style="width:${pct}%"></div></div>
+        </button>`;
+      }).join('')}</div>` : ''}`;
+  }
+
+  const matches = playlistMatches(pl);
+  const counts = { found: 0, likely: 0, missing: 0 };
+  matches.forEach((m) => counts[m.status]++);
+  const rows = matches.filter((m) => state.plFilter === 'all' || m.status === state.plFilter);
+  const STATUS = {
+    found: ['Found', 'var(--ok)'],
+    likely: ['Probably', 'var(--accent)'],
+    missing: ['Missing', 'var(--bad)'],
+  };
+  const chip = (id, label) => `<button class="chip" data-pl-filter="${id}" aria-pressed="${state.plFilter === id}">${label}</button>`;
+  return `
+    <button class="back" data-action="pl-back">← All playlists</button>
+    <div class="head">
+      <div><h1>${esc(pl.name)}</h1>
+        <div class="sub">${matches.length} songs · ${counts.found} found${counts.likely ? ` · ${counts.likely} probably` : ''} · ${counts.missing} missing</div></div>
+      <div class="tools">
+        <button class="btn" data-action="pl-missing" ${counts.missing ? '' : 'disabled'}>Download missing list</button>
+        <button class="btn primary" data-action="pl-save" ${counts.found + counts.likely ? '' : 'disabled'}>Save .m3u to folder</button>
+      </div>
+    </div>
+    <div class="chips">${chip('all', 'All')}${chip('found', `Found (${counts.found})`)}${counts.likely ? chip('likely', `Probably (${counts.likely})`) : ''}${chip('missing', `Missing (${counts.missing})`)}</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>#</th><th>Song</th><th>Status</th><th>File in this folder</th></tr></thead>
+      <tbody>${rows.map((m) => `<tr>
+        <td class="mono faint">${matches.indexOf(m) + 1}</td>
+        <td>${esc(m.row.title)}<div class="faint" style="font-size:13px">${esc(m.row.artists.join(', '))}${m.row.album ? ' · ' + esc(m.row.album) : ''}</div></td>
+        <td style="white-space:nowrap"><span class="kdot" style="background:${STATUS[m.status][1]}"></span>${STATUS[m.status][0]}</td>
+        <td class="path">${m.track ? esc(m.track.path) : '<span class="faint">–</span>'}</td>
+      </tr>`).join('')}</tbody>
+    </table></div>
+    <div class="tools" style="justify-content:space-between">
+      <span class="faint" style="font-size:13px">Added more music? Click Rescan in the sidebar and this list updates. “Probably” means the title matches but the artist name differs.</span>
+      <button class="btn small danger" data-action="pl-delete">Remove playlist</button>
+    </div>`;
+}
+
+function addPlaylist(name, text) {
+  let rows;
+  try { rows = readPlaylistRows(text); } catch (e) { return toast(e.message); }
+  if (!rows.length) return toast('No songs found in that file.');
+  const pl = { id: `${Date.now()}`, name: name || 'Playlist', rows, importedAt: new Date().toISOString() };
+  state.playlists.push(pl);
+  savePlaylists();
+  state.playlist = pl.id;
+  state.plFilter = 'all';
+  render();
+  toast(`Imported ${rows.length} songs.`);
+}
+
+function openPasteDialog() {
+  dialog.innerHTML = `
+    <form method="dialog">
+      <h2 id="tag-dialog-title">Paste a playlist</h2>
+      <label>Name<input class="input" name="name" value="My playlist"></label>
+      <label>Songs, one per line (<span class="mono">Artist - Title</span>)<textarea class="input" name="list" style="min-height:220px" placeholder="Sample Artist - Song Title"></textarea></label>
+      <div class="actions"><button class="btn" value="cancel">Cancel</button><button class="btn primary" value="ok">Import</button></div>
+    </form>`;
+  dialog.showModal();
+  dialog.onclose = () => {
+    if (dialog.returnValue !== 'ok') return;
+    const fd = new FormData(dialog.querySelector('form'));
+    addPlaylist(String(fd.get('name') || '').trim(), String(fd.get('list') || ''));
+  };
+}
+
+async function savePlaylistM3u(pl) {
+  if (!(await needWrite())) return;
+  const fileName = `${sanitizeSegment(pl.name, 'Playlist')}.m3u`;
+  try {
+    let exists = true;
+    try { await state.root.getFileHandle(fileName); } catch { exists = false; }
+    if (exists && !confirm(`Replace the existing “${fileName}”?`)) return;
+    const h = await state.root.getFileHandle(fileName, { create: true });
+    await writeFileData(h, buildM3u(pl.name, playlistMatches(pl)));
+    toast(`Saved ${fileName} in ${state.root.name || 'the folder'}.`);
+  } catch (e) {
+    toast(`Couldn't save: ${e.message}`);
+  }
+}
+
+function downloadText(name, text, type = 'text/plain') {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 // ----- Organize -----
@@ -424,6 +561,28 @@ app.addEventListener('click', async (e) => {
   if (d.action === 'export-plan') return exportPlan();
   if (d.action === 'apply') return applyOrganize(el);
   if (d.action === 'save-cfg') return saveCfg();
+  if (d.action === 'import-playlist') return document.getElementById('pl-file')?.click();
+  if (d.action === 'paste-playlist') return openPasteDialog();
+  if (d.playlist) { state.playlist = d.playlist; state.plFilter = 'all'; render(); return window.scrollTo(0, 0); }
+  if (d.plFilter) { state.plFilter = d.plFilter; return render(); }
+  if (d.action === 'pl-back') { state.playlist = null; return render(); }
+  const pl = state.playlists.find((p) => p.id === state.playlist);
+  if (d.action === 'pl-save' && pl) return savePlaylistM3u(pl);
+  if (d.action === 'pl-missing' && pl) return downloadText(`${sanitizeSegment(pl.name, 'playlist')} - missing.txt`, missingList(playlistMatches(pl)));
+  if (d.action === 'pl-delete' && pl) {
+    if (!confirm(`Remove “${pl.name}” from this list? Your music files aren’t touched.`)) return;
+    state.playlists = state.playlists.filter((p) => p !== pl);
+    savePlaylists();
+    state.playlist = null;
+    return render();
+  }
+});
+
+app.addEventListener('change', async (e) => {
+  if (e.target.id !== 'pl-file') return;
+  const file = e.target.files?.[0];
+  if (!file) return;
+  addPlaylist(file.name.replace(/\.(csv|txt)$/i, '').replace(/_/g, ' '), await file.text());
 });
 
 function exportPlan() {
@@ -451,8 +610,17 @@ async function applyOrganize(btn) {
     try { removed = await removeEmptyDirs(state.root); } catch { /* ignore */ }
   }
   state.busy = false;
-  toast(`Moved ${done.length} file${done.length === 1 ? '' : 's'}${removed ? `, removed ${removed} empty folder${removed === 1 ? '' : 's'}` : ''}${failed.length ? `. ${failed.length} failed: ${failed[0].error}` : '.'}`, 6000);
   await scan(state.root);
+  // Files moved, so rewrite any playlist files saved earlier to point at the new paths.
+  let updated = 0;
+  for (const pl of state.playlists) {
+    try {
+      const h = await state.root.getFileHandle(`${sanitizeSegment(pl.name, 'Playlist')}.m3u`);
+      await writeFileData(h, buildM3u(pl.name, playlistMatches(pl)));
+      updated++;
+    } catch { /* not saved to this folder */ }
+  }
+  toast(`Moved ${done.length} file${done.length === 1 ? '' : 's'}${removed ? `, removed ${removed} empty folder${removed === 1 ? '' : 's'}` : ''}${updated ? `, updated ${updated} playlist file${updated === 1 ? '' : 's'}` : ''}${failed.length ? `. ${failed.length} failed: ${failed[0].error}` : '.'}`, 6000);
 }
 
 async function fixIssue(issue) {

@@ -12,6 +12,7 @@ changed on your own computer and are never uploaded.
 - **Library health:** flags files RECHO can't play (AAC, ALAC, APE, Opus, over 192 kHz or 24-bit), missing tags, duplicates, and folders whose file names sort differently from track numbers.
 - **Tag editor:** edit a single track's tags, or album-wide fields for every track at once (including auto-numbering).
 - **Organize folders:** rename and move files into a pattern such as `{albumartist}/{album}/{track:02} - {title}`, with a full before/after preview, a downloadable change list, and FAT32/exFAT-safe names.
+- **Playlists:** import a Spotify playlist (CSV from [exportify.app](https://exportify.app/)) or a pasted `Artist - Title` list, see which songs are already in the folder, download a list of the missing ones, and save an `.m3u` playlist file. Saved playlist files are rewritten automatically after organizing.
 - **Player settings:** view and edit `RECHO.CFG` when the player's root is opened.
 
 ## Browser support
