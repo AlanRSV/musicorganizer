@@ -1,0 +1,67 @@
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "playlist_import"))
+
+from playlist_import_matching import already_have, pick_best, read_playlist, score_result, search_query  # noqa: E402
+
+OPTS = {"formats": ["flac", "mp3", "wav"], "min_mp3_bitrate": 256, "duration_tolerance": 5, "require_artist": True}
+
+
+def res(path, **kw):
+    base = {"path": path, "size": 1, "bitrate": None, "duration": None, "sample_rate": None, "bit_depth": None,
+            "free_slot": True, "speed": 1_000_000, "queue": 0}
+    base.update(kw)
+    return base
+
+
+class ReadPlaylist(unittest.TestCase):
+    def test_exportify_csv(self):
+        csv_text = ('﻿"Track URI","Track Name","Album Name","Artist Name(s)","Duration (ms)"\n'
+                    '"spotify:track:1","Harbor (feat. Guest)","Blue Hour","Sample Artist;Guest","201000"\n')
+        rows = read_playlist(csv_text)
+        self.assertEqual(rows, [{"title": "Harbor (feat. Guest)", "artists": ["Sample Artist", "Guest"],
+                                 "album": "Blue Hour", "duration": 201.0}])
+        self.assertEqual(search_query(rows[0]), "sample artist harbor")
+
+    def test_plain_list(self):
+        rows = read_playlist("Artist One - Song A\nJust Title\n")
+        self.assertEqual([(r["artists"], r["title"]) for r in rows], [(["Artist One"], "Song A"), ([], "Just Title")])
+
+
+class Scoring(unittest.TestCase):
+    track = {"title": "Harbor - 2011 Remaster", "artists": ["The Sample Artist"], "album": "Blue Hour", "duration": 200}
+
+    def test_prefers_flac_with_free_slot(self):
+        results = [
+            res("@@a\\Music\\Sample Artist\\Blue Hour\\03 - Harbor.mp3", bitrate=320, duration=200),
+            res("@@b\\Music\\Sample Artist\\Blue Hour\\03 - Harbor.flac", duration=201, free_slot=False),
+            res("@@c\\Sample Artist - Blue Hour (2011) [FLAC]\\03. Harbor.flac", duration=200),
+        ]
+        self.assertEqual(pick_best(self.track, results, OPTS)["path"], results[2]["path"])
+
+    def test_rejects_wrong_versions_lengths_and_formats(self):
+        bad = [
+            res("@@a\\Sample Artist\\Harbor (Live).flac", duration=200),
+            res("@@a\\Sample Artist\\Harbor.flac", duration=260),
+            res("@@a\\Sample Artist\\Harbor.m4a", duration=200),
+            res("@@a\\Sample Artist\\Harbor.mp3", bitrate=128, duration=200),
+            res("@@a\\Sample Artist\\Harbor.flac", sample_rate=384000),
+            res("@@a\\Other Band\\Harbor.flac", duration=200),
+            res("@@a\\Sample Artist\\Harbour Lights.flac", duration=200),
+        ]
+        for r in bad:
+            self.assertIsNone(score_result(self.track, r, OPTS), r["path"])
+
+    def test_live_allowed_when_asked_for(self):
+        track = {"title": "Harbor (Live)", "artists": ["Sample Artist"], "album": "", "duration": None}
+        self.assertIsNotNone(score_result(track, res("@@a\\Sample Artist\\Harbor (Live).flac"), OPTS))
+
+    def test_already_have(self):
+        self.assertTrue(already_have(self.track, ["03 - Harbor.flac", "notes.txt"]))
+        self.assertFalse(already_have(self.track, ["Harbor.txt"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

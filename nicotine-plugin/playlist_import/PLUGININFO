@@ -1,0 +1,15 @@
+Version = "2026-11-12r00"
+Authors = ["AlanRSV"]
+Name = "Playlist Import"
+Description = """Download a playlist from a CSV file (Exportify export, or one "Artist - Title" per line).
+
+For each song it searches the network, picks the best match (title, artist and length match; FLAC, MP3 or WAV that the Echo Mini can play; prefers FLAC and users with free slots) and queues it into a folder named after the playlist. A report of what was queued and what wasn't found is saved in that folder.
+
+Commands (type them in any chat room or private chat):
+/playlist-import <path to .csv or .txt>
+/playlist-status
+/playlist-stop
+
+Or set a watch folder below: any .csv dropped there is imported automatically and then moved into an "imported" subfolder.
+
+Searches go out slowly on purpose, so the server doesn't treat them as flooding."""

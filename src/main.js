@@ -5,7 +5,7 @@ import {
 } from './rules.js';
 import { walk, applyPlan, removeEmptyDirs, readTextFile, writeFileData, ensureWritePermission, moveFile, getDir } from './fsops.js';
 import { readAll, readTrack, loadCover } from './scan.js';
-import { readPlaylistRows, matchPlaylist, buildM3u, missingList } from './playlists.js';
+import { readPlaylistRows, matchPlaylist, buildM3u, missingCsv } from './playlists.js';
 import { mountPlayer, playerDebug } from './player.js';
 
 const app = document.getElementById('app');
@@ -324,7 +324,7 @@ function renderPlaylists() {
       <div><h1>${esc(pl.name)}</h1>
         <div class="sub">${matches.length} songs · ${counts.found} found${counts.likely ? ` · ${counts.likely} probably` : ''} · ${counts.missing} missing</div></div>
       <div class="tools">
-        <button class="btn" data-action="pl-missing" ${counts.missing ? '' : 'disabled'}>Download missing list</button>
+        <button class="btn" data-action="pl-missing" ${counts.missing ? '' : 'disabled'} title="Exportify-style CSV, ready for the Nicotine+ Playlist Import plugin">Missing songs (CSV)</button>
         <button class="btn primary" data-action="pl-save" ${counts.found + counts.likely ? '' : 'disabled'}>Save .m3u to folder</button>
       </div>
     </div>
@@ -603,7 +603,7 @@ app.addEventListener('click', async (e) => {
   if (d.action === 'pl-back') { state.playlist = null; return render(); }
   const pl = state.playlists.find((p) => p.id === state.playlist);
   if (d.action === 'pl-save' && pl) return savePlaylistM3u(pl);
-  if (d.action === 'pl-missing' && pl) return downloadText(`${sanitizeSegment(pl.name, 'playlist')} - missing.txt`, missingList(playlistMatches(pl)));
+  if (d.action === 'pl-missing' && pl) return downloadText(`${sanitizeSegment(pl.name, 'playlist')}.csv`, missingCsv(playlistMatches(pl)), 'text/csv');
   if (d.action === 'pl-delete' && pl) {
     if (!confirm(`Remove “${pl.name}” from this list? Your music files aren’t touched.`)) return;
     state.playlists = state.playlists.filter((p) => p !== pl);

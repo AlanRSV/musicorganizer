@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCsv, readPlaylistRows, normTitle, matchPlaylist, buildM3u, missingList } from '../src/playlists.js';
+import { parseCsv, readPlaylistRows, normTitle, matchPlaylist, buildM3u, missingCsv } from '../src/playlists.js';
 
 test('parseCsv handles quotes, commas and newlines in fields', () => {
   const rows = parseCsv('a,b\r\n"x, y","say ""hi"""\n"multi\nline",z\n');
@@ -47,7 +47,10 @@ test('matchPlaylist finds, guesses and misses', () => {
   const m3u = buildM3u('Test', m);
   assert.ok(m3u.startsWith('#EXTM3U\r\n'));
   assert.ok(m3u.includes('A/Low Tide/01 - Low Tide.mp3\r\n'));
-  assert.equal(missingList(m), 'Nobody - Not Here');
+  const csv = missingCsv(m);
+  assert.equal(csv, '"Track Name","Artist Name(s)","Album Name","Duration (ms)"\r\n"Not Here","Nobody","","100000"\r\n');
+  // round-trips through our own reader
+  assert.deepEqual(readPlaylistRows(csv).map((r) => [r.title, r.artists]), [['Not Here', ['Nobody']]]);
 });
 
 test('matchPlaylist prefers the copy from the right album, then the better-quality file', () => {

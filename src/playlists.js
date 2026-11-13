@@ -147,10 +147,16 @@ export function buildM3u(name, matches) {
   return lines.join('\r\n') + '\r\n';
 }
 
-/** Plain-text list of songs that weren't found, "Artist - Title" per line. */
-export function missingList(matches) {
-  return matches
-    .filter((m) => m.status === 'missing')
-    .map((m) => (m.row.artists.length ? `${m.row.artists.join(', ')} - ${m.row.title}` : m.row.title))
-    .join('\n');
+/**
+ * Songs that weren't found, as a CSV in Exportify's column format, so the Nicotine+
+ * Playlist Import plugin (or anything that reads Exportify files) can use it.
+ */
+export function missingCsv(matches) {
+  const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = ['"Track Name","Artist Name(s)","Album Name","Duration (ms)"'];
+  for (const m of matches) {
+    if (m.status !== 'missing') continue;
+    lines.push([m.row.title, m.row.artists.join(';'), m.row.album, m.row.durationMs ?? ''].map(q).join(','));
+  }
+  return lines.join('\r\n') + '\r\n';
 }
