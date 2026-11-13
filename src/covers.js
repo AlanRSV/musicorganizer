@@ -14,6 +14,19 @@ export const COVER_BYTES = COVER_SIZE * COVER_SIZE * 2;
 /** Image files used as the cover before any embedded picture (lower-case; any case on disk). */
 export const IMAGE_NAMES = ['cover', 'folder', 'front', 'album'].flatMap((b) => ['.jpg', '.jpeg', '.png'].map((e) => b + e));
 
+/**
+ * Album covers set by hand: the longest side is scaled down to COVER_MAX (a cover embedded in every
+ * track is stored once per file, so a 4000 px scan would add megabytes to each), saved as JPEG.
+ */
+export const COVER_MAX = 1000;
+export const COVER_FILE = 'cover.jpg';
+
+/** w x h scaled to fit inside max x max, never enlarged: { w, h }. */
+export function fitWithin(w, h, max = COVER_MAX) {
+  const k = Math.min(1, max / Math.max(w, h));
+  return { w: Math.max(1, Math.round(w * k)), h: Math.max(1, Math.round(h * k)) };
+}
+
 /** The centred square of a w x h picture: { sx, sy, s }. */
 export function squareCrop(w, h) {
   const s = Math.min(w, h);

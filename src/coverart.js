@@ -1,9 +1,109 @@
 // Making ReChord's cover56.rgb files in the browser: find an album's picture, draw it at 56 x 56,
 // write it next to the tracks. The format and the planning are in covers.js.
 
-import { parseBlob, selectCover } from 'music-metadata';
-import { COVER_NAME, COVER_SIZE, COVER_BYTES, IMAGE_NAMES, packRgb565, squareCrop } from './covers.js';
+import { parseBlob, selectCover, updateBuffer } from 'music-metadata';
+import { COVER_NAME, COVER_SIZE, COVER_BYTES, COVER_MAX, COVER_FILE, IMAGE_NAMES, packRgb565, squareCrop, fitWithin } from './covers.js';
 import { getDir, writeFileData } from './fsops.js';
+
+/** Draw `img` (a region sx, sy, sw, sh of it) at w x h, halving first for a clean downscale. */
+function drawScaled(img, sx, sy, sw, sh, w, h, background) {
+  let cur = { img, sx, sy, sw, sh };
+  while (cur.sw > w * 2 && cur.sh > h * 2) {
+    const nw = Math.max(w, Math.round(cur.sw / 2)), nh = Math.max(h, Math.round(cur.sh / 2));
+    const c = new OffscreenCanvas(nw, nh);
+    const g = c.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(cur.img, cur.sx, cur.sy, cur.sw, cur.sh, 0, 0, nw, nh);
+    cur = { img: c, sx: 0, sy: 0, sw: nw, sh: nh };
+  }
+  const c = new OffscreenCanvas(w, h);
+  const g = c.getContext('2d');
+  if (background) {            // (JPEG has no transparency: a transparent PNG would turn black)
+    g.fillStyle = background;
+    g.fillRect(0, 0, w, h);
+  }
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(cur.img, cur.sx, cur.sy, cur.sw, cur.sh, 0, 0, w, h);
+  return c;
+}
+
+/**
+ * An image the user picked, ready to save: a JPEG of at most COVER_MAX px a side. A JPEG that's
+ * already small enough is kept byte for byte. Returns { blob, data (Uint8Array), width, height }.
+ * Throws when the browser can't read it as an image.
+ */
+export async function prepareCover(file) {
+  const bmp = await createImageBitmap(file);
+  try {
+    const { width, height } = bmp;
+    if (file.type === 'image/jpeg' && Math.max(width, height) <= COVER_MAX && file.size <= 1_500_000) {
+      return { blob: file, data: new Uint8Array(await file.arrayBuffer()), width, height };
+    }
+    const { w, h } = fitWithin(width, height);
+    const blob = await drawScaled(bmp, 0, 0, width, height, w, h, '#fff').convertToBlob({ type: 'image/jpeg', quality: 0.9 });
+    return { blob, data: new Uint8Array(await blob.arrayBuffer()), width: w, height: h };
+  } finally {
+    bmp.close();
+  }
+}
+
+/**
+ * Set an album's cover. `tracks`: the album's tracks; `writable(t)`: whether its tags can be
+ * written. Options: embed (in every writable track, replacing its pictures), folderFile (cover.jpg
+ * in every folder the album's tracks are in), rechord (remake cover56.rgb there; `existing` is the
+ * Set of folders that have one). Returns { embedded: [track], notEmbedded: [track], folders, failed }.
+ */
+export async function setAlbumCover(root, tracks, cover, { embed, folderFile, rechord, existing = new Set(), writable, onStep } = {}) {
+  const res = { embedded: [], notEmbedded: [], folders: 0, failed: [] };
+  const dirs = [...new Set(tracks.map((t) => t.dir))];
+  const picture = [{ format: 'image/jpeg', type: 'Cover (front)', description: '', data: cover.data, width: cover.width, height: cover.height }];
+  const steps = (embed ? tracks.length : 0) + dirs.length;
+  let n = 0;
+  if (embed) {
+    for (const t of tracks) {
+      onStep?.(n++, steps, t.name);
+      if (!writable(t)) { res.notEmbedded.push(t); continue; }
+      try {
+        const bytes = await updateBuffer(await t.handle.getFile(), { picture });
+        await writeFileData(t.handle, bytes);
+        res.embedded.push(t);
+      } catch (e) {
+        res.failed.push({ what: t.path, error: e.message || String(e) });
+      }
+    }
+  }
+  for (const dir of dirs) {
+    onStep?.(n++, steps, dir || '/');
+    try {
+      const d = await getDir(root, dir);
+      if (folderFile) await writeFileData(await d.getFileHandle(COVER_FILE, { create: true }), cover.blob);
+      if (rechord) {
+        await writeFileData(await d.getFileHandle(COVER_NAME, { create: true }), await renderCover(cover.blob));
+        existing.add(dir);
+      }
+      res.folders++;
+    } catch (e) {
+      res.failed.push({ what: dir || '/', error: e.message || String(e) });
+    }
+  }
+  onStep?.(steps, steps, '');
+  return res;
+}
+
+/** The first cover image file (cover.jpg, folder.jpg...) in one of `dirs`, as an object URL; null if none. */
+export async function folderImageUrl(root, dirs) {
+  for (const dir of dirs) {
+    try {
+      const names = new Map();
+      for await (const [name, h] of (await getDir(root, dir)).entries()) if (h.kind === 'file') names.set(name.toLowerCase(), h);
+      for (const n of IMAGE_NAMES) {
+        const h = names.get(n);
+        if (h) return URL.createObjectURL(await h.getFile());
+      }
+    } catch { /* folder gone */ }
+  }
+  return null;
+}
 
 /** The album picture for a folder: an image file in it, else the first track with an embedded one. */
 export async function coverSource(dirHandle, tracksInDir) {

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FIRMWARES, firmwareOf, planMoves, detectIssues, isAudio } from '../src/rules.js';
 import { playlistFileName, buildPlaylist, playlistFor, buildM3u, rewriteM3u, RECHORD_LISTS } from '../src/playlists.js';
-import { packRgb565, squareCrop, coverPlan, COVER_BYTES, IMAGE_NAMES } from '../src/covers.js';
+import { packRgb565, squareCrop, coverPlan, fitWithin, COVER_BYTES, COVER_FILE, IMAGE_NAMES } from '../src/covers.js';
 
 let id = 0;
 const T = (path, tags = {}, format = {}) => {
@@ -134,6 +134,15 @@ test('squareCrop takes the centred square', () => {
   assert.deepEqual(squareCrop(800, 600), { sx: 100, sy: 0, s: 600 });
   assert.deepEqual(squareCrop(500, 501), { sx: 0, sy: 0, s: 500 });
   assert.ok(IMAGE_NAMES.includes('folder.jpg') && IMAGE_NAMES.includes('cover.png'));
+});
+
+test('covers set by hand are scaled to fit 1000 px, never enlarged', () => {
+  assert.deepEqual(fitWithin(3000, 3000), { w: 1000, h: 1000 });
+  assert.deepEqual(fitWithin(4000, 2000), { w: 1000, h: 500 });
+  assert.deepEqual(fitWithin(600, 600), { w: 600, h: 600 });
+  assert.deepEqual(fitWithin(1, 5000), { w: 1, h: 1000 });
+  assert.equal(COVER_FILE, 'cover.jpg');
+  assert.equal(IMAGE_NAMES[0], COVER_FILE);    // the saved file is the one the cover maker reads first
 });
 
 test('coverPlan: a moved album takes its cover along', () => {

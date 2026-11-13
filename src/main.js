@@ -9,8 +9,8 @@ import {
 } from './fsops.js';
 import { readAll, readTrack, loadCover } from './scan.js';
 import { readPlaylistRows, matchPlaylist, playlistFor, rewriteM3u, missingCsv, RECHORD_LISTS } from './playlists.js';
-import { coverPlan, COVER_NAME } from './covers.js';
-import { makeCovers, applyCoverPlan } from './coverart.js';
+import { coverPlan, COVER_NAME, COVER_FILE, COVER_MAX } from './covers.js';
+import { makeCovers, applyCoverPlan, prepareCover, setAlbumCover, folderImageUrl } from './coverart.js';
 import { mountPlayer, playerDebug } from './player.js';
 
 const app = document.getElementById('app');
@@ -303,7 +303,109 @@ function renderAlbumDetail() {
         </tr>`;
       }).join('')}</tbody>
     </table></div>
-    <div class="tools"><button class="btn" data-edit-album="${esc(a.key)}">Edit album tags for all tracks</button></div>`;
+    <div class="tools">
+      <button class="btn" data-edit-album="${esc(a.key)}">Edit album tags for all tracks</button>
+      <button class="btn" data-set-cover="${esc(a.key)}">${covers.get(a.key) ? 'Change cover…' : 'Set cover…'}</button>
+    </div>`;
+}
+
+// ----- Set an album's cover -----
+function openCoverDialog(album) {
+  const writable = album.tracks.filter(taggable);
+  const mb = writable.reduce((s, t) => s + t.size, 0) / 1048576;
+  const dirs = [...new Set(album.tracks.map((t) => t.dir))];
+  const rechord = state.fw.id === 'rechord';
+  let picked = null;           // { blob, data, width, height } once an image is chosen
+  dialog.innerHTML = `
+    <div class="cover-dialog" style="display:flex;flex-direction:column;gap:14px;min-width:min(520px,80vw)">
+      <h2 id="tag-dialog-title">Album cover · ${esc(album.title)}</h2>
+      <div id="cv-drop" tabindex="0" style="border:2px dashed var(--line, #555);border-radius:12px;padding:18px;display:flex;gap:16px;align-items:center;cursor:pointer">
+        <div id="cv-preview" style="width:120px;height:120px;flex:none;border-radius:8px;background:${tileBg(album.key)};display:flex;align-items:center;justify-content:center;overflow:hidden">
+          <span class="initials">${esc(initials(album.title))}</span>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <b>Drop an image here, paste one (Ctrl+V), or click to choose a file</b>
+          <span class="faint" style="font-size:13px">JPEG, PNG or WebP. Saved as a JPEG, scaled down to ${COVER_MAX} px if larger.</span>
+          <span class="faint mono" id="cv-info" style="font-size:12px"></span>
+        </div>
+      </div>
+      <input type="file" id="cv-file" accept="image/*" hidden>
+      <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" id="cv-embed" ${writable.length ? 'checked' : 'disabled'}>
+        <span>Embed in the tracks' tags (${writable.length} of ${album.tracks.length} file${album.tracks.length === 1 ? '' : 's'}, about ${mb.toFixed(0)} MB rewritten)${writable.length < album.tracks.length ? `<br><span class="faint" style="font-size:13px">Only FLAC, WAV and MP3 tags can be written here; the others keep their art.</span>` : ''}</span></label>
+      <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" id="cv-folder" checked>
+        <span>Save <span class="mono">${COVER_FILE}</span> in the album's folder${dirs.length > 1 ? `s (${dirs.length})` : ''}<br><span class="faint" style="font-size:13px">Replaces an existing ${COVER_FILE}; other image files are left as they are.</span></span></label>
+      ${rechord ? `<div class="faint" style="font-size:13px">ReChord's Now Playing cover (<span class="mono">${COVER_NAME}</span>) is remade too.</div>` : ''}
+      <div class="progress" id="cv-progress" hidden><div></div></div>
+      <div class="faint" id="cv-status" style="font-size:13px;min-height:1em"></div>
+      <div class="actions">
+        <button type="button" class="btn" id="cv-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="cv-save" disabled>Save cover</button>
+      </div>
+    </div>`;
+  dialog.onclose = null;
+  const $ = (id) => dialog.querySelector(`#${id}`);
+  const status = (s) => { $('cv-status').textContent = s; };
+
+  async function take(file) {
+    if (!file) return;
+    if (file.type && !file.type.startsWith('image/')) return status('That isn’t an image.');
+    status('Reading the image…');
+    try {
+      picked = await prepareCover(file);
+    } catch {
+      picked = null;
+      $('cv-save').disabled = true;
+      return status('Couldn’t read that image. Try a JPEG or PNG.');
+    }
+    const url = URL.createObjectURL(picked.blob);
+    $('cv-preview').innerHTML = `<img src="${url}" alt="" style="width:100%;height:100%;object-fit:cover">`;
+    $('cv-info').textContent = `${picked.width} × ${picked.height} · ${Math.round(picked.data.length / 1024)} KB`;
+    $('cv-save').disabled = false;
+    status(picked.width !== picked.height ? 'Not square: players show it as it is, ReChord crops the middle square.' : '');
+  }
+
+  const drop = $('cv-drop');
+  drop.addEventListener('click', () => $('cv-file').click());
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('cv-file').click(); } });
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.style.borderColor = 'var(--accent)'; });
+  drop.addEventListener('dragleave', () => { drop.style.borderColor = ''; });
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.style.borderColor = ''; take(e.dataTransfer?.files?.[0]); });
+  $('cv-file').addEventListener('change', (e) => take(e.target.files?.[0]));
+  dialog.onpaste = (e) => {      // (a property, not a listener: the dialog element is reused)
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.kind === 'file' && i.type.startsWith('image/'));
+    if (item) { e.preventDefault(); take(item.getAsFile()); }
+  };
+  dialog.addEventListener('close', () => { dialog.onpaste = null; }, { once: true });
+  $('cv-cancel').addEventListener('click', () => dialog.close());
+  $('cv-save').addEventListener('click', async () => {
+    const embed = $('cv-embed').checked, folderFile = $('cv-folder').checked;
+    if (!picked) return;
+    if (!embed && !folderFile && !rechord) return status('Pick at least one place to save it.');
+    if (!(await needWrite())) return;
+    for (const el of dialog.querySelectorAll('button, input')) el.disabled = true;
+    $('cv-progress').hidden = false;
+    const res = await setAlbumCover(state.root, album.tracks, picked, {
+      embed, folderFile, rechord, existing: state.coverDirs, writable: taggable,
+      onStep: (n, total, what) => { $('cv-progress').firstElementChild.style.width = `${(n / total) * 100}%`; status(what ? `Saving… ${what}` : ''); },
+    });
+    for (const t of res.embedded) {
+      Object.assign(t, await readTrack({ path: t.path, name: t.name, dir: t.dir, handle: t.handle, parent: t.parent }, t.id));
+    }
+    const old = covers.get(album.key);
+    if (old) URL.revokeObjectURL(old);
+    covers.set(album.key, URL.createObjectURL(picked.blob));
+    dialog.close();
+    recompute();
+    render();
+    const done = [
+      res.embedded.length ? `embedded in ${res.embedded.length} track${res.embedded.length === 1 ? '' : 's'}` : '',
+      folderFile && res.folders ? `saved as ${COVER_FILE}` : '',
+      rechord && res.folders ? 'Now Playing cover made' : '',
+    ].filter(Boolean).join(', ');
+    toast(`Cover ${done || 'not saved'}${res.failed.length ? `. ${res.failed.length} failed: ${res.failed[0].error}` : '.'}`, 6000);
+    if (res.failed.length) console.error('set cover', res.failed);
+  });
+  dialog.showModal();
 }
 
 // ----- Playlists -----
@@ -658,7 +760,8 @@ function afterRender() {
           const u = await loadCover(t);
           if (u) return u;
         }
-        return null;
+        // no embedded art: a cover.jpg / folder.jpg... beside the tracks
+        return folderImageUrl(state.root, [...new Set(album.tracks.map((t) => t.dir))]);
       })().then((url) => {
         if (!url) return;
         covers.set(key, url);
@@ -689,6 +792,10 @@ app.addEventListener('click', async (e) => {
   if (d.editAlbum) {
     const a = state.albums.find((x) => x.key === d.editAlbum);
     return openTagEditor(a.tracks.filter(taggable), true);
+  }
+  if (d.setCover) {
+    const a = state.albums.find((x) => x.key === d.setCover);
+    return a && openCoverDialog(a);
   }
   if (d.fix) return fixIssue(state.issues[Number(d.fix)]);
   if (d.action === 'export-plan') return exportPlan();
