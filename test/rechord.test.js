@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { FIRMWARES, firmwareOf, planMoves, detectIssues, isAudio } from '../src/rules.js';
 import { playlistFileName, buildPlaylist, playlistFor, buildM3u, rewriteM3u, RECHORD_LISTS } from '../src/playlists.js';
 import { packRgb565, squareCrop, coverPlan, fitWithin, COVER_BYTES, COVER_FILE, IMAGE_NAMES } from '../src/covers.js';
+import { luceneEscape, cleanAlbum, searchQuery, parseGroups, coverUrls } from '../src/coversearch.js';
 
 let id = 0;
 const T = (path, tags = {}, format = {}) => {
@@ -143,6 +144,38 @@ test('covers set by hand are scaled to fit 1000 px, never enlarged', () => {
   assert.deepEqual(fitWithin(1, 5000), { w: 1, h: 1000 });
   assert.equal(COVER_FILE, 'cover.jpg');
   assert.equal(IMAGE_NAMES[0], COVER_FILE);    // the saved file is the one the cover maker reads first
+});
+
+// ---- online cover search ----
+
+test('search queries: phrases, escaping, edition notes, Various Artists', () => {
+  assert.equal(searchQuery('Coldplay', 'Parachutes'), 'releasegroup:"Parachutes" AND artist:"Coldplay"');
+  assert.equal(searchQuery('AC/DC', 'Back in Black (Remastered 2003)'), 'releasegroup:"Back in Black" AND artist:"AC\\/DC"');
+  assert.equal(searchQuery('Various Artists', "Now That's What I Call Music 83"), 'releasegroup:"Now That\'s What I Call Music 83"');
+  assert.equal(searchQuery('', 'Glue Song - Single'), 'releasegroup:"Glue Song"');
+  assert.equal(searchQuery('beabadoobee', 'Glue Song', true), 'releasegroup:(Glue Song) AND artist:(beabadoobee)');
+  assert.equal(searchQuery('', ''), '');
+  assert.equal(luceneEscape('a "b" (c) d:e && f'), 'a \\"b\\" \\(c\\) d\\:e \\&& f');
+  assert.equal(cleanAlbum('IGOR [Deluxe Edition]'), 'IGOR');
+  assert.equal(cleanAlbum('Sling (Live)'), 'Sling (Live)');     // not an edition note: kept
+});
+
+test('parseGroups: best first, albums before singles at the same score, weak matches dropped', () => {
+  const json = { 'release-groups': [
+    { id: 's', title: 'Bags', score: 100, 'primary-type': 'Single', 'first-release-date': '2019-05-15', 'artist-credit': [{ name: 'Clairo' }] },
+    { id: 'a', title: 'Bags', score: 100, 'primary-type': 'Album', 'secondary-types': ['Live'], 'first-release-date': '2020', 'artist-credit': [{ name: 'Clairo', joinphrase: ' & ' }, { name: 'Friend' }] },
+    { id: 'w', title: 'Bagsy', score: 40, 'primary-type': 'Album' },
+    { id: 'm', title: 'Bags EP', score: 85, 'primary-type': 'EP' },
+  ] };
+  assert.deepEqual(parseGroups(json).map((g) => g.id), ['a', 's', 'm']);
+  assert.deepEqual(parseGroups(json)[0], { id: 'a', title: 'Bags', artist: 'Clairo & Friend', type: 'Album · Live', year: '2020', score: 100 });
+  assert.deepEqual(parseGroups({}), []);
+});
+
+test('coverUrls: a thumbnail, then 1200 px, 500 px, the original', () => {
+  const u = coverUrls('abc');
+  assert.equal(u.thumb, 'https://coverartarchive.org/release-group/abc/front-250');
+  assert.deepEqual(u.sizes.map((s) => s.split('/').pop()), ['front-1200', 'front-500', 'front']);
 });
 
 test('coverPlan: a moved album takes its cover along', () => {

@@ -11,6 +11,7 @@ import { readAll, readTrack, loadCover } from './scan.js';
 import { readPlaylistRows, matchPlaylist, playlistFor, rewriteM3u, missingCsv, RECHORD_LISTS } from './playlists.js';
 import { coverPlan, COVER_NAME, COVER_FILE, COVER_MAX } from './covers.js';
 import { makeCovers, applyCoverPlan, prepareCover, setAlbumCover, folderImageUrl } from './coverart.js';
+import { searchAlbums, downloadCover, coverUrls } from './coversearch.js';
 import { mountPlayer, playerDebug } from './player.js';
 
 const app = document.getElementById('app');
@@ -317,13 +318,23 @@ function openCoverDialog(album) {
   const rechord = state.fw.id === 'rechord';
   let picked = null;           // { blob, data, width, height } once an image is chosen
   dialog.innerHTML = `
-    <div class="cover-dialog" style="display:flex;flex-direction:column;gap:14px;min-width:min(520px,80vw)">
+    <div class="cover-dialog" style="display:flex;flex-direction:column;gap:14px;min-width:0">
       <h2 id="tag-dialog-title">Album cover · ${esc(album.title)}</h2>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <b>Find online</b>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+          <label style="flex:1 1 150px;min-width:0">Artist<input class="input" id="cv-artist" style="width:100%;box-sizing:border-box" value="${esc(album.artist === 'Unknown Artist' ? '' : album.artist)}"></label>
+          <label style="flex:2 1 200px;min-width:0">Album<input class="input" id="cv-album" style="width:100%;box-sizing:border-box" value="${esc(album.tracks[0]?.tags.album || album.title)}"></label>
+          <button type="button" class="btn" id="cv-search">Search</button>
+        </div>
+        <div id="cv-results" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:10px;max-height:300px;overflow:auto"></div>
+        <span class="faint" style="font-size:12px">Matched with <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a>, covers from the <a href="https://coverartarchive.org" target="_blank" rel="noopener">Cover Art Archive</a>. The artist and album names are sent when you search; nothing else is.</span>
+      </div>
       <div id="cv-drop" tabindex="0" style="border:2px dashed var(--line, #555);border-radius:12px;padding:18px;display:flex;gap:16px;align-items:center;cursor:pointer">
         <div id="cv-preview" style="width:120px;height:120px;flex:none;border-radius:8px;background:${tileBg(album.key)};display:flex;align-items:center;justify-content:center;overflow:hidden">
           <span class="initials">${esc(initials(album.title))}</span>
         </div>
-        <div style="display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;flex-direction:column;gap:6px;min-width:0">
           <b>Drop an image here, paste one (Ctrl+V), or click to choose a file</b>
           <span class="faint" style="font-size:13px">JPEG, PNG or WebP. Saved as a JPEG, scaled down to ${COVER_MAX} px if larger.</span>
           <span class="faint mono" id="cv-info" style="font-size:12px"></span>
@@ -343,6 +354,7 @@ function openCoverDialog(album) {
       </div>
     </div>`;
   dialog.onclose = null;
+  dialog.classList.add('wide');
   const $ = (id) => dialog.querySelector(`#${id}`);
   const status = (s) => { $('cv-status').textContent = s; };
 
@@ -364,6 +376,66 @@ function openCoverDialog(album) {
     status(picked.width !== picked.height ? 'Not square: players show it as it is, ReChord crops the middle square.' : '');
   }
 
+  // ---- online search ----
+  let search = null;           // AbortController of the search or download under way
+  async function runSearch() {
+    search?.abort();
+    search = new AbortController();
+    const { signal } = search;
+    const box = $('cv-results');
+    box.innerHTML = '';
+    status('Searching MusicBrainz…');
+    $('cv-search').disabled = true;
+    let found;
+    try {
+      found = await searchAlbums($('cv-artist').value, $('cv-album').value, { signal });
+    } catch (e) {
+      if (e.name !== 'AbortError') status(`Search failed: ${e.message}`);
+      return;
+    } finally {
+      $('cv-search').disabled = false;
+    }
+    if (!found.length) return status('No match on MusicBrainz. Try fewer words, or drop an image below.');
+    status(`${found.length} match${found.length === 1 ? '' : 'es'}. Covers that the archive doesn't have are hidden. Click one to use it.`);
+    let shown = found.length;
+    for (const g of found) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'cv-hit';
+      card.title = `${g.artist} – ${g.title}${g.year ? ` (${g.year})` : ''}`;
+      card.style.cssText = 'display:flex;flex-direction:column;gap:4px;text-align:left;padding:6px;border-radius:8px;background:none;border:1px solid transparent;cursor:pointer;color:inherit';
+      card.innerHTML = `<img alt="" loading="lazy" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;background:${tileBg(g.id)}">
+        <span style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(g.title)}</span>
+        <span class="faint" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(g.artist)}</span>
+        <span class="faint" style="font-size:11px">${esc([g.year, g.type].filter(Boolean).join(' · '))}</span>`;
+      const img = card.querySelector('img');
+      img.onerror = () => {             // the archive has no front cover for it (404)
+        card.remove();
+        if (!--shown) status('MusicBrainz knows the album but the archive has no cover for it. Drop an image below.');
+      };
+      img.src = coverUrls(g.id).thumb;
+      card.addEventListener('click', async () => {
+        for (const c of box.querySelectorAll('.cv-hit')) c.style.borderColor = 'transparent';
+        card.style.borderColor = 'var(--accent)';
+        search?.abort();
+        search = new AbortController();
+        status('Downloading the cover…');
+        try {
+          const file = await downloadCover(g.id, { signal: search.signal });
+          if (!file) return status('The archive has no cover for that one.');
+          await take(file);
+        } catch (e) {
+          if (e.name !== 'AbortError') status(`Download failed: ${e.message}`);
+        }
+      });
+      box.appendChild(card);
+    }
+  }
+  $('cv-search').addEventListener('click', runSearch);
+  for (const id of ['cv-artist', 'cv-album']) {
+    $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } });
+  }
+
   const drop = $('cv-drop');
   drop.addEventListener('click', () => $('cv-file').click());
   drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('cv-file').click(); } });
@@ -376,12 +448,13 @@ function openCoverDialog(album) {
     if (item) { e.preventDefault(); take(item.getAsFile()); }
   };
   dialog.addEventListener('close', () => { dialog.onpaste = null; }, { once: true });
-  $('cv-cancel').addEventListener('click', () => dialog.close());
+  $('cv-cancel').addEventListener('click', () => { search?.abort(); dialog.close(); });
   $('cv-save').addEventListener('click', async () => {
     const embed = $('cv-embed').checked, folderFile = $('cv-folder').checked;
     if (!picked) return;
     if (!embed && !folderFile && !rechord) return status('Pick at least one place to save it.');
     if (!(await needWrite())) return;
+    search?.abort();
     for (const el of dialog.querySelectorAll('button, input')) el.disabled = true;
     $('cv-progress').hidden = false;
     const res = await setAlbumCover(state.root, album.tracks, picked, {
@@ -495,6 +568,7 @@ function addPlaylist(name, text) {
 }
 
 function openPasteDialog() {
+  dialog.classList.remove('wide');
   dialog.innerHTML = `
     <form method="dialog">
       <h2 id="tag-dialog-title">Paste a playlist</h2>
@@ -943,6 +1017,7 @@ function openTagEditor(tracks, albumMode = false) {
   const t = tracks[0];
   const same = (k) => tracks.every((x) => (x.tags[k] ?? '') === (t.tags[k] ?? '')) ? (t.tags[k] ?? '') : '';
   const field = (id, label, value, opts = '') => `<label>${label}<input class="input" name="${id}" value="${esc(value)}" ${opts}></label>`;
+  dialog.classList.remove('wide');
   dialog.innerHTML = `
     <form method="dialog">
       <h2 id="tag-dialog-title">${albumMode ? `Edit album · ${tracks.length} tracks` : 'Edit tags'}</h2>

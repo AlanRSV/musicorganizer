@@ -128,6 +128,7 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
 
 /* Dialog */
 dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line-2); border-radius: 16px; padding: 24px; width: min(520px, 92vw); }
+dialog.wide { width: min(700px, 94vw); }
 dialog::backdrop { background: rgba(0,0,0,.6); }
 dialog form { display: flex; flex-direction: column; gap: 14px; }
 dialog label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; color: var(--text-2); }

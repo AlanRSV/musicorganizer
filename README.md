@@ -14,7 +14,9 @@ changed on your own computer and are never uploaded.
 ## What it does
 
 - **Albums:** grid of albums built from tags (title, artist, album, track #), with cover art from the files' tags or a `cover.jpg` / `folder.jpg` beside them, search and format filters.
-- **Album covers:** on an album's page, **Set cover…** takes an image you drop, paste or pick (scaled to 1000 px at most, saved as JPEG) and embeds it in every FLAC, WAV and MP3 track (replacing their pictures; the audio isn't touched) and/or saves it as `cover.jpg` in the album's folder. For ReChord the Now Playing cover is remade too.
+- **Album covers:** on an album's page, **Set cover…** finds the cover online or takes an image you drop, paste or pick.
+  - Online, it searches by artist and album on [MusicBrainz](https://musicbrainz.org) and shows the [Cover Art Archive](https://coverartarchive.org)'s covers; click one to use it. Only the names you search for are sent, and only when you press Search.
+  - The image is scaled to 1000 px at most and saved as JPEG: embedded in every FLAC, WAV and MP3 track (replacing their pictures; the audio isn't touched) and/or saved as `cover.jpg` in the album's folder. For ReChord the Now Playing cover is remade too.
 - **Library health:** flags files the player can't play (on RECHO: AAC, ALAC, APE, Opus, over 192 kHz or 24-bit; ReChord plays all of those), missing tags, duplicates, and folders whose file names sort differently from track numbers.
 - **Tag editor:** edit a single track's tags, or album-wide fields for every track at once (including auto-numbering).
 - **Player preview:** a recreation of RECHO’s 320×170 interface, based on the screenshots on the RECHO site: header with volume and battery, on-screen labels for the five buttons, main menu, file browser, now playing, settings, a working 10-band equalizer and a stereo spectrum waterfall. It browses the folder the way RECHO does and plays the real audio. It doesn’t run the firmware, so small details may differ.
