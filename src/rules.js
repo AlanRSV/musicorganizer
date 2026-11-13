@@ -100,6 +100,29 @@ export function planMoves(tracks, pattern, { unsupportedDir = '_Unsupported' } =
   const sorted = [...tracks].sort((a, b) => naturalCompare(a.path, b.path));
 
   // Files that won't move keep their spot, so nothing else can be planned onto them.
+  // Windows, FAT32 and exFAT ignore letter case in folder names, so "Tyler, the Creator" and
+  // "Tyler, The Creator" are the same folder. Reuse the spelling of a folder that already exists
+  // (or that an earlier file in this plan creates) so files don't get "moved" onto themselves forever.
+  const canon = new Map();
+  for (const t of sorted) {
+    const parts = t.dir ? t.dir.split('/') : [];
+    let prefix = '';
+    for (const p of parts) {
+      prefix = prefix ? `${prefix}/${p}` : p;
+      if (!canon.has(prefix.toLowerCase())) canon.set(prefix.toLowerCase(), prefix);
+    }
+  }
+  const canonicalDir = (dir) => {
+    let out = '';
+    for (const seg of dir.split('/').filter(Boolean)) {
+      const candidate = out ? `${out}/${seg}` : seg;
+      const known = canon.get(candidate.toLowerCase());
+      if (known) out = known;
+      else { canon.set(candidate.toLowerCase(), candidate); out = candidate; }
+    }
+    return out;
+  };
+
   const targets = new Map();
   for (const t of sorted) {
     let to;
@@ -108,6 +131,8 @@ export function planMoves(tracks, pattern, { unsupportedDir = '_Unsupported' } =
     } else {
       to = buildPath(pattern, t);
     }
+    const slash = to.lastIndexOf('/');
+    if (slash >= 0) to = `${canonicalDir(to.slice(0, slash))}/${to.slice(slash + 1)}`;
     targets.set(t.id, to);
   }
   for (const t of sorted) {

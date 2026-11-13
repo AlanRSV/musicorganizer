@@ -85,3 +85,17 @@ test('album keys are plain text, safe to put in HTML attributes', () => {
   const albums = groupAlbums([T('x/1.flac', { artist: 'A', album: 'B "quoted" & <odd>', title: 't', track: 1 }), T('loose.mp3', {})]);
   for (const a of albums) assert.doesNotMatch(a.key, /[\u0000-\u001f]/);
 });
+
+test('planMoves reuses existing folder capitalization instead of looping forever', () => {
+  const p = '{albumartist}/{album}/{track:02} - {title}';
+  const placed = T('Tyler, The Creator/CALL ME IF YOU GET LOST/09 - A.flac', { albumartist: 'Tyler, The Creator', album: 'CALL ME IF YOU GET LOST', title: 'A', track: 9 });
+  const odd = T('Tyler, The Creator/CALL ME IF YOU GET LOST/10 - B.flac', { albumartist: 'Tyler, the Creator', album: 'CALL ME IF YOU GET LOST', title: 'B', track: 10 });
+  assert.equal(planMoves([placed, odd], p).length, 0);
+  // A new file with the odd casing joins the existing folder
+  const fresh = T('Downloads/b2.flac', { albumartist: 'tyler, THE creator', album: 'call me if you get lost', title: 'C', track: 11 });
+  assert.deepEqual(planMoves([placed, odd, fresh], p).map((m) => m.to), ['Tyler, The Creator/CALL ME IF YOU GET LOST/11 - C.flac']);
+  // Two new files with different casing and no existing folder end up together
+  const n1 = T('in/1.flac', { albumartist: 'Band', album: 'LP', title: 'One', track: 1 });
+  const n2 = T('in/2.flac', { albumartist: 'BAND', album: 'lp', title: 'Two', track: 2 });
+  assert.deepEqual(planMoves([n1, n2], p).map((m) => m.to), ['Band/LP/01 - One.flac', 'Band/LP/02 - Two.flac']);
+});
