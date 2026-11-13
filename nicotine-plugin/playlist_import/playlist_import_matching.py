@@ -16,7 +16,10 @@ VERSION_WORDS = ("live", "remix", "instrumental", "karaoke", "acapella", "a capp
 
 
 def strip_accents(text):
-    return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
+    """Fold full-width characters and drop Latin accents (é -> e), keeping marks other scripts need (゛)."""
+    text = unicodedata.normalize("NFKD", str(text))
+    text = "".join(c for c in text if not 0x300 <= ord(c) <= 0x36F)
+    return unicodedata.normalize("NFC", text)
 
 
 def norm_title(text):
@@ -27,14 +30,14 @@ def norm_title(text):
     text = re.sub(r"\s[-–—]\s.*(?:remaster|version|edit|mix|live|mono|stereo|bonus|demo|acoustic|radio).*$", " ", text)
     text = re.sub(r"[(\[][^)\]]*(?:remaster|version|edit|mono|stereo|bonus|deluxe)[^)\]]*[)\]]", " ", text)
     text = text.replace("&", " and ")
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+    return re.sub(r"[\W_]+", " ", text).strip()
 
 
 def norm_artist(text):
     text = strip_accents(str(text or "")).lower()
     text = re.sub(r"^the\s+", "", text)
     text = text.replace("&", " and ")
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+    return re.sub(r"[\W_]+", " ", text).strip()
 
 
 def words(text):

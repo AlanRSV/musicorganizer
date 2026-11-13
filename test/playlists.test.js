@@ -62,3 +62,20 @@ test('matchPlaylist prefers the copy from the right album, then the better-quali
   const hi2 = { ...hi, tags: { ...hi.tags, album: '' } };
   assert.equal(matchPlaylist(noAlbum, [lo, hi2])[0].track, hi2);
 });
+
+test('titles in other scripts match (Japanese, Korean, Cyrillic, full-width, accents)', () => {
+  assert.equal(normTitle('ゆめうつつ'), 'ゆめうつつ');
+  assert.equal(normTitle('ランプ幻想'), 'ランプ幻想');
+  assert.equal(normTitle('ＡＢＣ　Ｓｏｎｇ'), 'abc song');      // full-width letters and space
+  assert.equal(normTitle('Beyoncé'), 'beyonce');
+  // kana with ゛ written as one character vs base + combining mark still match
+  assert.equal(normTitle('ガ'), normTitle('ガ'));
+  const tracks = [
+    T('Lamp/ランプ幻想/05 - ゆめうつつ.flac', { title: 'ゆめうつつ', artist: 'Lamp', album: 'ランプ幻想' }, 316),
+    T('IU/x/01 - 밤편지.flac', { title: '밤편지', artist: '아이유' }, 253),
+    T('K/x/01 - Звезда.mp3', { title: 'Звезда', artist: 'Кино' }, 200),
+  ];
+  const rows = readPlaylistRows('"Track Name","Artist Name(s)","Album Name","Duration (ms)"\n'
+    + '"ゆめうつつ","Lamp","ランプ幻想","316000"\n"밤편지","IU;아이유","","253000"\n"звезда","Кино","","200000"\n"ゆめ","Lamp","","1000"\n');
+  assert.deepEqual(matchPlaylist(rows, tracks).map((m) => m.status), ['found', 'found', 'found', 'missing']);
+});

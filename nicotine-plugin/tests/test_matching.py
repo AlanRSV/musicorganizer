@@ -63,5 +63,19 @@ class Scoring(unittest.TestCase):
         self.assertFalse(already_have(self.track, ["Harbor.txt"]))
 
 
+class OtherScripts(unittest.TestCase):
+    def test_japanese_title_matches_and_searches(self):
+        track = {"title": "ゆめうつつ", "artists": ["Lamp"], "album": "ランプ幻想", "duration": 316}
+        self.assertEqual(search_query(track), "lamp ゆめうつつ")
+        best = pick_best(track, [res("@@a\\Lamp\\ランプ幻想\\05 - ゆめうつつ.flac", duration=316),
+                                 res("@@a\\Lamp\\ランプ幻想\\04 - 恋人へ.flac", duration=316)], OPTS)
+        self.assertEqual(best["path"], "@@a\\Lamp\\ランプ幻想\\05 - ゆめうつつ.flac")
+
+    def test_full_width_and_accents(self):
+        track = {"title": "Ｃａｆé Ｓｏｎｇ", "artists": ["Beyoncé"], "album": "", "duration": None}
+        self.assertEqual(search_query(track), "beyonce cafe song")
+        self.assertIsNotNone(score_result(track, res("@@a\\Beyonce\\Cafe Song.flac"), OPTS))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-Version = "2026-11-12r00"
+Version = "2026-11-12r01"
 Authors = ["AlanRSV"]
 Name = "Playlist Import"
 Description = """Download a playlist from a CSV file (Exportify export, or one "Artist - Title" per line).

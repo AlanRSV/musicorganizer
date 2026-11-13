@@ -74,26 +74,27 @@ export function readPlaylistRows(text) {
 }
 
 /** Normalise a title for matching: drops accents, "feat." credits, remaster/version notes and punctuation. */
+// Unicode-aware: keeps letters and digits from every script (Japanese, Korean, Cyrillic…), folds
+// full-width characters, and drops only Latin accents (é → e) so kana marks like ゛ stay intact.
+const fold = (s) => String(s || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').normalize('NFC').toLowerCase();
+const NON_WORD = /[^\p{L}\p{N}]+/gu;
+
 export function normTitle(s) {
-  return String(s || '')
-    .normalize('NFD').replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
+  return fold(s)
     .replace(/[([](?:feat|ft|with|featuring)\.?\s[^)\]]*[)\]]/g, ' ')
     .replace(/\s(?:feat|ft|featuring)\.?\s.*$/, ' ')
     .replace(/\s[-–—]\s.*(?:remaster|version|edit|mix|live|mono|stereo|bonus|demo|acoustic|radio).*$/, ' ')
     .replace(/[([][^)\]]*(?:remaster|version|edit|mono|stereo|bonus|deluxe)[^)\]]*[)\]]/g, ' ')
     .replace(/&/g, ' and ')
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(NON_WORD, ' ')
     .trim();
 }
 
 export function normArtist(s) {
-  return String(s || '')
-    .normalize('NFD').replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
+  return fold(s)
     .replace(/^the\s+/, '')
     .replace(/&/g, ' and ')
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(NON_WORD, ' ')
     .trim();
 }
 
