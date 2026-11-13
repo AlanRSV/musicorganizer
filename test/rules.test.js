@@ -80,3 +80,8 @@ test('groupAlbums groups by album artist + album and orders tracks', () => {
   const ab = albums.find((a) => a.tracks.length === 2);
   assert.deepEqual(ab.tracks.map((t) => t.tags.title), ['one', 'two']);
 });
+
+test('album keys are plain text, safe to put in HTML attributes', () => {
+  const albums = groupAlbums([T('x/1.flac', { artist: 'A', album: 'B "quoted" & <odd>', title: 't', track: 1 }), T('loose.mp3', {})]);
+  for (const a of albums) assert.doesNotMatch(a.key, /[\u0000-\u001f]/);
+});

@@ -561,7 +561,13 @@ function afterRender() {
       covers.set(key, null);
       const album = state.albums.find((a) => a.key === key);
       if (!album) continue;
-      loadCover(album.tracks[0]).then((url) => {
+      (async () => {
+        for (const t of album.tracks.slice(0, 3)) {
+          const u = await loadCover(t);
+          if (u) return u;
+        }
+        return null;
+      })().then((url) => {
         if (!url) return;
         covers.set(key, url);
         document.querySelectorAll(`[data-cover="${CSS.escape(key)}"]`).forEach((el) => {

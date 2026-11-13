@@ -48,7 +48,8 @@ export function albumArtistOf(t) {
 export function albumKeyOf(t) {
   const aa = albumArtistOf(t).toLowerCase().trim();
   const al = (t.tags.album || '').toLowerCase().trim();
-  return al ? `${aa}\u0000${al}` : `\u0001folder:${t.dir}`;
+  // Plain-text key: it ends up in HTML attributes, where a NUL character would be replaced.
+  return al ? `album:${JSON.stringify([aa, al])}` : `folder:${t.dir}`;
 }
 
 const TOKEN = /\{(\w+)(?::(\d+))?\}/g;
