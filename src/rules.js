@@ -3,8 +3,27 @@
 /** Formats RECHO can play (per the RECHO site: FLAC, WAV, MP3). */
 export const PLAYABLE_EXT = new Set(['flac', 'wav', 'mp3']);
 
+/** Formats ReChord's folder browser plays (ReChord firmware/services/dirlist.c, dirlist_kind). */
+export const RECHORD_EXT = new Set(['flac', 'wav', 'aif', 'aiff', 'aifc', 'mp3', 'mp2', 'm4a', 'm4b', 'mp4', 'alac',
+  'ogg', 'oga', 'opus', 'wv', 'dsf', 'dff', 'ape', 'wma', 'asf']);
+
 /** Audio formats we recognise but RECHO can't play. */
-export const OTHER_AUDIO_EXT = new Set(['m4a', 'aac', 'alac', 'ogg', 'oga', 'opus', 'ape', 'wma', 'aif', 'aiff', 'dsf', 'dff', 'wv', 'mka']);
+export const OTHER_AUDIO_EXT = new Set(['m4a', 'm4b', 'mp4', 'aac', 'alac', 'ogg', 'oga', 'opus', 'ape', 'wma', 'asf',
+  'aif', 'aiff', 'aifc', 'mp2', 'dsf', 'dff', 'wv', 'mka']);
+
+/**
+ * The player firmwares this app knows. RECHO: playlists beside the music, RECHO.CFG, its format and
+ * sample-rate limits. ReChord: playlists in RECHORD/ (paths from there, "../Artist/..."), RECHORD.CFG,
+ * the formats above; no rate limits here (its decoders take what the formats allow).
+ */
+export const FIRMWARES = {
+  recho: { id: 'recho', name: 'RECHO', playable: PLAYABLE_EXT, cfg: 'RECHO.CFG', listsDir: '',
+    limits: { minRate: 8000, maxRate: 192000, maxBits: 24 } },
+  rechord: { id: 'rechord', name: 'ReChord', playable: RECHORD_EXT, cfg: 'RECHORD.CFG', listsDir: 'RECHORD',
+    limits: null },
+};
+export const firmwareOf = (id) => FIRMWARES[id] || FIRMWARES.rechord;
+export const isPlayable = (name, fw = FIRMWARES.recho) => fw.playable.has(extOf(name));
 
 export function extOf(name) {
   const i = name.lastIndexOf('.');
@@ -94,7 +113,7 @@ export function buildPath(pattern, t) {
  * resolving collisions by adding " (2)", " (3)"… Unsupported formats go to unsupportedDir
  * (keeping their file name) when given, otherwise they're left alone.
  */
-export function planMoves(tracks, pattern, { unsupportedDir = '_Unsupported' } = {}) {
+export function planMoves(tracks, pattern, { unsupportedDir = '_Unsupported', playable = PLAYABLE_EXT } = {}) {
   const taken = new Map(); // lower-cased target path -> track id
   const plan = [];
   const sorted = [...tracks].sort((a, b) => naturalCompare(a.path, b.path));
@@ -126,7 +145,7 @@ export function planMoves(tracks, pattern, { unsupportedDir = '_Unsupported' } =
   const targets = new Map();
   for (const t of sorted) {
     let to;
-    if (!PLAYABLE_EXT.has(extOf(t.name))) {
+    if (!playable.has(extOf(t.name))) {
       to = unsupportedDir ? `${sanitizeSegment(unsupportedDir)}/${t.name}` : t.path;
     } else {
       to = buildPath(pattern, t);
@@ -159,23 +178,25 @@ export function planMoves(tracks, pattern, { unsupportedDir = '_Unsupported' } =
 const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
 
 /**
- * Find problems RECHO users care about. Returns [{ kind, track, message, fix }].
+ * Find problems the player's users care about. Returns [{ kind, track, message, fix }].
  * kinds: unplayable | missing-tags | duplicate | out-of-order
  */
-export function detectIssues(tracks) {
+export function detectIssues(tracks, fw = FIRMWARES.recho) {
   const issues = [];
+  const playable = fw.playable;
+  const lim = fw.limits;
 
   for (const t of tracks) {
     const ext = extOf(t.name);
-    if (!PLAYABLE_EXT.has(ext)) {
+    if (!playable.has(ext)) {
       issues.push({ kind: 'unplayable', track: t, message: `Can't play (${ext.toUpperCase() || 'unknown'})`, fix: 'Convert to FLAC or MP3 on your PC' });
       continue;
     }
     const f = t.format || {};
-    if (f.sampleRate && (f.sampleRate > 192000 || f.sampleRate < 8000)) {
-      issues.push({ kind: 'unplayable', track: t, message: `Sample rate ${Math.round(f.sampleRate / 1000)} kHz not supported`, fix: 'RECHO plays 8–192 kHz' });
-    } else if (f.bitsPerSample && f.bitsPerSample > 24) {
-      issues.push({ kind: 'unplayable', track: t, message: `${f.bitsPerSample}-bit not supported`, fix: 'RECHO plays up to 24-bit' });
+    if (lim && f.sampleRate && (f.sampleRate > lim.maxRate || f.sampleRate < lim.minRate)) {
+      issues.push({ kind: 'unplayable', track: t, message: `Sample rate ${Math.round(f.sampleRate / 1000)} kHz not supported`, fix: `${fw.name} plays ${lim.minRate / 1000}–${lim.maxRate / 1000} kHz` });
+    } else if (lim && f.bitsPerSample && f.bitsPerSample > lim.maxBits) {
+      issues.push({ kind: 'unplayable', track: t, message: `${f.bitsPerSample}-bit not supported`, fix: `${fw.name} plays up to ${lim.maxBits}-bit` });
     }
     if (t.error) {
       issues.push({ kind: 'unplayable', track: t, message: 'Could not read file', fix: t.error });
@@ -213,7 +234,7 @@ export function detectIssues(tracks) {
   // Out of order: inside a folder, file-name order differs from track-number order.
   const byDir = new Map();
   for (const t of tracks) {
-    if (!PLAYABLE_EXT.has(extOf(t.name))) continue;
+    if (!playable.has(extOf(t.name))) continue;
     if (!byDir.has(t.dir)) byDir.set(t.dir, []);
     byDir.get(t.dir).push(t);
   }

@@ -1,11 +1,16 @@
 import { updateBuffer } from 'music-metadata';
 import {
   PLAYABLE_EXT, extOf, stemOf, groupAlbums, detectIssues, planMoves, buildPath,
-  formatBytes, formatDuration, formatLabel, sanitizeSegment,
+  formatBytes, formatDuration, formatLabel, sanitizeSegment, FIRMWARES, firmwareOf, isPlayable,
 } from './rules.js';
-import { walk, applyPlan, removeEmptyDirs, readTextFile, writeFileData, ensureWritePermission, moveFile, getDir } from './fsops.js';
+import {
+  walk, applyPlan, removeEmptyDirs, readTextFile, writeFileData, ensureWritePermission, moveFile, getDir,
+  listPlaylistFiles,
+} from './fsops.js';
 import { readAll, readTrack, loadCover } from './scan.js';
-import { readPlaylistRows, matchPlaylist, buildM3u, missingCsv } from './playlists.js';
+import { readPlaylistRows, matchPlaylist, playlistFor, rewriteM3u, missingCsv, RECHORD_LISTS } from './playlists.js';
+import { coverPlan, COVER_NAME } from './covers.js';
+import { makeCovers, applyCoverPlan } from './coverart.js';
 import { mountPlayer, playerDebug } from './player.js';
 
 const app = document.getElementById('app');
@@ -29,6 +34,9 @@ const state = {
   filter: 'all',
   issueFilter: 'all',
   pattern: localStorage.getItem('echo.pattern') || PRESETS[0].pattern,
+  fw: firmwareOf(localStorage.getItem('echo.firmware')),   // which player firmware the folder is for
+  coverDirs: new Set(),      // folders holding a ReChord cover56.rgb
+  keepCovers: true,          // Organize: covers follow their albums (ReChord)
   moveUnsupported: true,
   cleanEmpty: true,
   busy: false,
@@ -71,17 +79,39 @@ const ICON_MUSIC = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" 
 // ---------- data ----------
 function recompute() {
   state.albums = groupAlbums(state.tracks);
-  state.issues = detectIssues(state.tracks);
+  state.issues = detectIssues(state.tracks, state.fw);
+}
+
+const playable = (t) => isPlayable(t.name, state.fw);
+// The tag editor writes FLAC, WAV and MP3 tags: that's about the writer, not the firmware.
+const taggable = (t) => PLAYABLE_EXT.has(extOf(t.name));
+
+function setFirmware(id) {
+  state.fw = firmwareOf(id);
+  localStorage.setItem('echo.firmware', state.fw.id);
+}
+
+/** The firmware a folder was set up for, from what the player wrote there; null if it can't tell. */
+async function detectFirmware(root) {
+  const has = async (name, dir) => {
+    try { await (dir ? root.getDirectoryHandle(name) : root.getFileHandle(name)); return true; } catch { return false; }
+  };
+  if ((await has('RECHORD.CFG')) || (await has('RECHORD', true))) return 'rechord';
+  if (await has('RECHO.CFG')) return 'recho';
+  return null;
 }
 
 async function scan(root) {
   state.root = root;
   state.busy = true;
   renderScanning('Finding music files…', 0);
+  const found = await detectFirmware(root);
+  if (found) setFirmware(found);
   const entries = await walk(root, (n) => renderScanning(`Found ${n} files…`, 0));
+  state.coverDirs = entries.coverDirs;
   renderScanning(`Reading tags from ${entries.length} files…`, 0);
   state.tracks = await readAll(entries, (done, total) => renderScanning(`Reading tags… ${done} of ${total}`, done / total));
-  state.cfg = await readTextFile(root, 'RECHO.CFG');
+  state.cfg = await readTextFile(root, state.fw.cfg);
   covers.forEach((u) => u && URL.revokeObjectURL(u));
   covers.clear();
   recompute();
@@ -119,7 +149,7 @@ function renderConnect() {
     <header class="topbar"><div class="brand"><span class="logo">${ICON_MUSIC}</span>Echo Library</div></header>
     <main class="hero">
       <div class="hero-copy">
-        <p class="eyebrow">For Snowsky Echo Mini · RECHO firmware</p>
+        <p class="eyebrow">For Snowsky Echo Mini · ReChord or RECHO firmware</p>
         <h1>See your whole library. Then tidy it in minutes.</h1>
         <p class="lead">Open your player (or any music folder) and get albums, tags and folders laid out visually. Files are read on this computer and never uploaded.</p>
         ${supported ? `
@@ -137,7 +167,7 @@ function renderConnect() {
           <li><span class="n">2</span><span>Click <b>Open</b> and pick the drive or folder.</span></li>
           <li><span class="n">3</span><span>Browse, fix tags, and organize. Nothing changes until you press Apply or Save.</span></li>
         </ol>
-        <div class="note">The microSD card isn’t visible over USB on RECHO. Use a card reader to organize it.</div>
+        <div class="note">ReChord shows both the internal storage and the microSD card over USB. On RECHO only the internal storage shows: use a card reader for the card.</div>
       </div>
     </main>
   </div>`;
@@ -173,6 +203,11 @@ function shell(content) {
           <button class="btn small" data-action="rescan">Rescan</button>
           <button class="btn small" data-action="pick">Change</button>
         </div>
+        <label class="faint" style="font-size:13px;display:flex;flex-direction:column;gap:4px;margin-top:6px">Player firmware
+          <select class="input" id="firmware" style="padding:6px 8px">
+            ${Object.values(FIRMWARES).map((f) => `<option value="${f.id}" ${f === state.fw ? 'selected' : ''}>${f.name}</option>`).join('')}
+          </select>
+        </label>
       </div>
       <nav class="nav" aria-label="Sections">
         ${nav.map(([id, label, n]) => `<button data-view="${id}" ${state.view === id ? 'aria-current="page"' : ''}>${label}${n ? `<span class="badge">${n}</span>` : ''}</button>`).join('')}
@@ -264,7 +299,7 @@ function renderAlbumDetail() {
               ${iss ? `<div style="font-size:12px;color:var(--accent)">${esc(iss.message)}</div>` : ''}</td>
           <td class="path">${esc(t.path)}</td>
           <td class="mono faint" style="font-size:12px">${esc(formatLabel(t))}</td>
-          <td>${PLAYABLE_EXT.has(extOf(t.name)) ? `<button class="btn small" data-edit="${t.id}">Edit tags</button>` : ''}</td>
+          <td>${taggable(t) ? `<button class="btn small" data-edit="${t.id}">Edit tags</button>` : ''}</td>
         </tr>`;
       }).join('')}</tbody>
     </table></div>
@@ -273,7 +308,7 @@ function renderAlbumDetail() {
 
 // ----- Playlists -----
 function playlistMatches(pl) {
-  return matchPlaylist(pl.rows, state.tracks.filter((t) => PLAYABLE_EXT.has(extOf(t.name))));
+  return matchPlaylist(pl.rows, state.tracks.filter(playable));
 }
 
 function renderPlaylists() {
@@ -287,7 +322,7 @@ function renderPlaylists() {
   if (!pl) {
     return `
       <div class="head"><div><h1>Playlists</h1>
-        <div class="sub" style="max-width:720px">Import a playlist, see which songs are already in this folder, and save it as an <span class="mono">.m3u</span> playlist file.</div></div>${importTools}</div>
+        <div class="sub" style="max-width:720px">Import a playlist, see which songs are already in this folder, and save it as an <span class="mono">.m3u</span> playlist file${state.fw.listsDir ? ` in <span class="mono">${state.fw.listsDir}/</span>, where ${state.fw.name} looks for playlists (up to ${RECHORD_LISTS.maxLists}, favourites included)` : ''}.</div></div>${importTools}</div>
       <div class="card" style="display:flex;flex-direction:column;gap:10px">
         <h2>Getting a playlist out of Spotify</h2>
         <ol class="steps">
@@ -325,7 +360,7 @@ function renderPlaylists() {
         <div class="sub">${matches.length} songs · ${counts.found} found${counts.likely ? ` · ${counts.likely} probably` : ''} · ${counts.missing} missing</div></div>
       <div class="tools">
         <button class="btn" data-action="pl-missing" ${counts.missing ? '' : 'disabled'} title="Exportify-style CSV, ready for the Nicotine+ Playlist Import plugin">Missing songs (CSV)</button>
-        <button class="btn primary" data-action="pl-save" ${counts.found + counts.likely ? '' : 'disabled'}>Save .m3u to folder</button>
+        <button class="btn primary" data-action="pl-save" ${counts.found + counts.likely ? '' : 'disabled'}>${state.fw.listsDir ? `Save .m3u to ${state.fw.listsDir}/` : 'Save .m3u to folder'}</button>
       </div>
     </div>
     <div class="chips">${chip('all', 'All')}${chip('found', `Found (${counts.found})`)}${counts.likely ? chip('likely', `Probably (${counts.likely})`) : ''}${chip('missing', `Missing (${counts.missing})`)}</div>
@@ -375,14 +410,22 @@ function openPasteDialog() {
 
 async function savePlaylistM3u(pl) {
   if (!(await needWrite())) return;
-  const fileName = `${sanitizeSegment(pl.name, 'Playlist')}.m3u`;
+  const out = playlistFor(pl.name, playlistMatches(pl), state.fw);
+  const where = out.dir ? `${out.dir}/${out.fileName}` : out.fileName;
   try {
+    const dir = await getDir(state.root, out.dir, true);
     let exists = true;
-    try { await state.root.getFileHandle(fileName); } catch { exists = false; }
-    if (exists && !confirm(`Replace the existing “${fileName}”?`)) return;
-    const h = await state.root.getFileHandle(fileName, { create: true });
-    await writeFileData(h, buildM3u(pl.name, playlistMatches(pl)));
-    toast(`Saved ${fileName} in ${state.root.name || 'the folder'}.`);
+    try { await dir.getFileHandle(out.fileName); } catch { exists = false; }
+    if (exists && !confirm(`Replace the existing “${where}”?`)) return;
+    if (!exists && out.dir) {
+      const lists = await listPlaylistFiles(state.root, out.dir);
+      if (lists.length >= RECHORD_LISTS.maxLists && !confirm(`${out.dir}/ already has ${lists.length} playlists. ${state.fw.name} lists only ${RECHORD_LISTS.maxLists} (its favourites included), so this one may not show. Save anyway?`)) return;
+    }
+    await writeFileData(await dir.getFileHandle(out.fileName, { create: true }), out.text);
+    const notes = [];
+    if (out.tooLong) notes.push(`${out.tooLong} left out (path too long for ${state.fw.name})`);
+    if (out.cut) notes.push(`${out.cut} past ${state.fw.name}'s ${RECHORD_LISTS.maxEntries}-song limit left out`);
+    toast(`Saved ${out.written} songs to ${where}${notes.length ? `. ${notes.join('; ')}.` : '.'}`, notes.length ? 6000 : 3200);
   } catch (e) {
     toast(`Couldn't save: ${e.message}`);
   }
@@ -402,7 +445,8 @@ function renderPreview() {
   const btn = (key, label) => `<button type="button" class="pk" data-key="${key}" aria-label="${label}"><span>${label}</span><small></small></button>`;
   return `
     <div class="head"><div><h1>Player preview</h1>
-      <div class="sub" style="max-width:760px">A recreation of RECHO’s 320×170 screen, based on the screenshots on the RECHO site. It browses this folder the way the player does and plays the real audio, EQ included. It doesn’t run the firmware, so small details may differ.</div></div></div>
+      <div class="sub" style="max-width:760px">A recreation of RECHO’s 320×170 screen, based on the screenshots on the RECHO site. It browses this folder the way the player does and plays the real audio, EQ included. It doesn’t run the firmware, so small details may differ.</div>
+      ${state.fw.id === 'rechord' ? `<div class="note" style="max-width:760px;margin-top:10px">This preview imitates <b>RECHO</b>, not ReChord: ReChord’s screens, menus and Now Playing (with its covers) look different. To see ReChord itself, run its simulator (<span class="mono">sim/run-sim.cmd</span> in the ReChord repo), which runs the real firmware code.</div>` : ''}</div></div>
     <div class="preview-wrap">
       <div class="pdevice" id="device">
         <div class="rc-bezel"><div class="rc-screen" role="img" aria-label="Player screen"></div></div>
@@ -429,13 +473,33 @@ function renderPreview() {
 
 // ----- Organize -----
 function currentPlan() {
-  return planMoves(state.tracks, state.pattern, { unsupportedDir: state.moveUnsupported ? '_Unsupported' : null });
+  return planMoves(state.tracks, state.pattern, { unsupportedDir: state.moveUnsupported ? '_Unsupported' : null, playable: state.fw.playable });
+}
+
+/** Folders that hold music the player plays: the folders a cover is made for. */
+const albumDirs = () => [...new Set(state.tracks.filter(playable).map((t) => t.dir))].sort();
+
+function coversCard() {
+  if (state.fw.id !== 'rechord') return '';
+  const dirs = albumDirs();
+  const have = dirs.filter((d) => state.coverDirs.has(d)).length;
+  return `
+    <div class="card" style="display:flex;flex-direction:column;gap:12px">
+      <h2>Now Playing covers</h2>
+      <div class="muted" style="font-size:14px;max-width:760px">ReChord shows an album’s cover on Now Playing from a small <span class="mono">${COVER_NAME}</span> file in the album’s folder (56×56, made here from the folder’s cover image or the tracks’ embedded art). Albums without one show their initials.</div>
+      <div><b>${have} of ${dirs.length}</b> album folders have a cover.</div>
+      <div class="tools">
+        <button class="btn primary" data-action="covers-missing" ${state.busy || have === dirs.length ? 'disabled' : ''}>Make missing covers</button>
+        <button class="btn" data-action="covers-all" ${state.busy || !dirs.length ? 'disabled' : ''}>Remake all</button>
+      </div>
+      <div class="progress" id="covers-progress" hidden><div></div></div>
+    </div>`;
 }
 
 function renderOrganize() {
   const plan = currentPlan();
   const shown = plan.slice(0, 400);
-  const sample = state.tracks.find((t) => PLAYABLE_EXT.has(extOf(t.name)));
+  const sample = state.tracks.find(playable);
   return `
     <div class="head"><div><h1>Organize folders</h1>
       <div class="sub" style="max-width:720px">The player browses by folder and file name, so the folder layout <i>is</i> your library. Pick a pattern, check the preview, then apply.</div></div></div>
@@ -450,8 +514,10 @@ function renderOrganize() {
       <div class="checks">
         <label><input type="checkbox" id="opt-unsupported" ${state.moveUnsupported ? 'checked' : ''}>Move unplayable files into <span class="mono">_Unsupported</span></label>
         <label><input type="checkbox" id="opt-clean" ${state.cleanEmpty ? 'checked' : ''}>Remove folders left empty</label>
+        ${state.fw.id === 'rechord' ? `<label><input type="checkbox" id="opt-covers" ${state.keepCovers ? 'checked' : ''}>Keep Now Playing covers with their albums (move them along, make new ones where albums are split up)</label>` : ''}
       </div>
     </div>
+    ${coversCard()}
     ${plan.length ? `
       <div class="table-wrap"><table>
         <thead><tr><th>Now</th><th>After</th></tr></thead>
@@ -460,7 +526,7 @@ function renderOrganize() {
       ${plan.length > shown.length ? `<div class="faint">…and ${plan.length - shown.length} more. Download the change list to see them all.</div>` : ''}
       <div class="applybar">
         <div><b>${plan.length} file${plan.length === 1 ? '' : 's'} will move or be renamed</b>
-          <div class="muted" style="font-size:13px">Only music files move. The player’s resume point may reset afterwards.</div></div>
+          <div class="muted" style="font-size:13px">Only music files move${state.fw.id === 'rechord' && state.keepCovers ? ' (and their covers)' : ''}. Playlists in this folder${state.fw.listsDir ? ` and in ${state.fw.listsDir}/` : ''} are updated to the new paths. The player’s resume point may reset afterwards.</div></div>
         <div class="tools">
           <button class="btn" data-action="export-plan">Download change list</button>
           <button class="btn primary" data-action="apply" ${state.busy ? 'disabled' : ''}>Apply changes</button>
@@ -468,6 +534,22 @@ function renderOrganize() {
       </div>
       <div class="progress" id="apply-progress" hidden><div></div></div>`
     : `<div class="card empty">Everything already matches this pattern. 🎉</div>`}`;
+}
+
+async function runCovers(force) {
+  if (!(await needWrite())) return;
+  state.busy = true;
+  render();
+  const bar = document.getElementById('covers-progress');
+  if (bar) bar.hidden = false;
+  const res = await makeCovers(state.root, state.tracks.filter(playable), albumDirs(), {
+    existing: state.coverDirs, force,
+    onStep: (n, total) => { const b = document.getElementById('covers-progress'); if (b) b.firstElementChild.style.width = `${(n / total) * 100}%`; },
+  });
+  state.busy = false;
+  render();
+  toast(`${res.made} cover${res.made === 1 ? '' : 's'} made${res.none.length ? `, ${res.none.length} album${res.none.length === 1 ? ' has' : 's have'} no picture` : ''}${res.failed.length ? `, ${res.failed.length} failed: ${res.failed[0].error}` : ''}.`, 6000);
+  if (res.failed.length) console.error('covers failed', res.failed);
 }
 
 // ----- Health -----
@@ -484,7 +566,7 @@ function renderHealth() {
   const rows = state.issues.filter((i) => state.issueFilter === 'all' || i.kind === state.issueFilter);
   const action = (i, idx) => {
     if (i.kind === 'missing-tags') return `<button class="btn small" data-edit="${i.track.id}">Edit tags</button>`;
-    if (i.kind === 'unplayable' && !PLAYABLE_EXT.has(extOf(i.track.name))) return `<button class="btn small" data-fix="${idx}">Move aside</button>`;
+    if (i.kind === 'unplayable' && !playable(i.track)) return `<button class="btn small" data-fix="${idx}">Move aside</button>`;
     if (i.kind === 'duplicate') return `<button class="btn small danger" data-fix="${idx}">Delete this copy</button>`;
     if (i.kind === 'out-of-order') return `<button class="btn small" data-fix="${idx}">Rename</button>`;
     return '';
@@ -507,20 +589,22 @@ function renderHealth() {
           <td class="muted" style="font-size:14px">${esc(i.fix)}</td>
           <td>${action(i, idx)}</td></tr>`;
       }).join('')}</tbody></table></div>` : ''}
-    <p class="faint" style="margin:0;font-size:13px">RECHO plays FLAC, WAV (8–192 kHz, up to 24-bit) and MP3. AAC, ALAC, APE and Opus need converting on your PC.</p>`;
+    <p class="faint" style="margin:0;font-size:13px">${state.fw.id === 'rechord'
+      ? 'ReChord plays FLAC, WAV, AIFF, MP3, AAC/ALAC (M4A), Ogg Vorbis, Opus, WavPack, APE, WMA and DSD (DSF/DFF).'
+      : 'RECHO plays FLAC, WAV (8–192 kHz, up to 24-bit) and MP3. AAC, ALAC, APE and Opus need converting on your PC.'}</p>`;
 }
 
 // ----- Settings -----
 function renderSettings() {
   return `
     <div class="head"><div><h1>Player settings</h1>
-      <div class="sub">Edits <span class="mono">RECHO.CFG</span> at the root of the player. Changes apply the next time the player starts.</div></div>
+      <div class="sub">Edits <span class="mono">${state.fw.cfg}</span> at the root of the player. Changes apply the next time the player starts.</div></div>
       ${state.cfg != null ? `<div class="tools"><button class="btn primary" data-action="save-cfg">Save to player</button></div>` : ''}
     </div>
     ${state.cfg != null
-      ? `<label class="sr-only" for="cfg">RECHO.CFG contents</label><textarea class="input" id="cfg" spellcheck="false">${esc(state.cfg)}</textarea>
-         <p class="faint" style="margin:0;font-size:13px">A visual EQ editor comes next, once we’ve seen a real RECHO.CFG from your player.</p>`
-      : `<div class="card empty">No <span class="mono">RECHO.CFG</span> in this folder. That’s expected for a test folder; it appears when you open the player itself.</div>`}`;
+      ? `<label class="sr-only" for="cfg">${state.fw.cfg} contents</label><textarea class="input" id="cfg" spellcheck="false">${esc(state.cfg)}</textarea>
+         <p class="faint" style="margin:0;font-size:13px">A visual EQ editor comes next, once we’ve seen a real ${state.fw.cfg} from your player.</p>`
+      : `<div class="card empty">No <span class="mono">${state.fw.cfg}</span> in this folder. That’s expected for a test folder; it appears when you open the player itself.</div>`}`;
 }
 
 // ---------- after render: events that need elements ----------
@@ -546,6 +630,14 @@ function afterRender() {
   }
   document.getElementById('opt-unsupported')?.addEventListener('change', (e) => { state.moveUnsupported = e.target.checked; render(); });
   document.getElementById('opt-clean')?.addEventListener('change', (e) => { state.cleanEmpty = e.target.checked; });
+  document.getElementById('opt-covers')?.addEventListener('change', (e) => { state.keepCovers = e.target.checked; render(); });
+  document.getElementById('firmware')?.addEventListener('change', async (e) => {
+    setFirmware(e.target.value);
+    state.cfg = await readTextFile(state.root, state.fw.cfg);
+    recompute();
+    render();
+    toast(`Set up for ${state.fw.name}.`);
+  });
   const device = document.getElementById('device');
   if (device) mountPlayer(device, { getTracks: () => state.tracks, rootName: state.root?.name || 'Internal' });
 
@@ -596,12 +688,17 @@ app.addEventListener('click', async (e) => {
   if (d.edit) return openTagEditor([state.tracks.find((t) => t.id === Number(d.edit))]);
   if (d.editAlbum) {
     const a = state.albums.find((x) => x.key === d.editAlbum);
-    return openTagEditor(a.tracks.filter((t) => PLAYABLE_EXT.has(extOf(t.name))), true);
+    return openTagEditor(a.tracks.filter(taggable), true);
   }
   if (d.fix) return fixIssue(state.issues[Number(d.fix)]);
   if (d.action === 'export-plan') return exportPlan();
   if (d.action === 'apply') return applyOrganize(el);
   if (d.action === 'save-cfg') return saveCfg();
+  if (d.action === 'covers-missing') return runCovers(false);
+  if (d.action === 'covers-all') {
+    if (!confirm(`Remake the cover for every album folder (${albumDirs().length})?`)) return;
+    return runCovers(true);
+  }
   if (d.action === 'import-playlist') return document.getElementById('pl-file')?.click();
   if (d.action === 'paste-playlist') return openPasteDialog();
   if (d.playlist) { state.playlist = d.playlist; state.plFilter = 'all'; render(); return window.scrollTo(0, 0); }
@@ -645,23 +742,52 @@ async function applyOrganize(btn) {
   btn.disabled = true;
   const bar = document.getElementById('apply-progress');
   bar.hidden = false;
+  const before = state.tracks;
   const { done, failed } = await applyPlan(state.root, plan, (n, total) => { bar.firstElementChild.style.width = `${(n / total) * 100}%`; });
+  const moves = new Map(done.map((m) => [m.from, m.to]));
+  // Covers go with their albums before empty folders are removed (a folder with only its old cover
+  // left in it isn't empty); new ones are made once the tracks have been read again.
+  const withCovers = state.fw.id === 'rechord' && state.keepCovers;
+  let cplan = null;
+  let cres = { followed: 0, removed: 0, failed: [] };
+  if (withCovers && done.length) {
+    cplan = coverPlan(done, before, state.coverDirs);
+    try { cres = await applyCoverPlan(state.root, cplan, state.coverDirs); } catch (e) { cres.failed.push({ dir: '', error: e.message }); }
+  }
   let removed = 0;
   if (state.cleanEmpty) {
     try { removed = await removeEmptyDirs(state.root); } catch { /* ignore */ }
   }
   state.busy = false;
   await scan(state.root);
-  // Files moved, so rewrite any playlist files saved earlier to point at the new paths.
-  let updated = 0;
-  for (const pl of state.playlists) {
-    try {
-      const h = await state.root.getFileHandle(`${sanitizeSegment(pl.name, 'Playlist')}.m3u`);
-      await writeFileData(h, buildM3u(pl.name, playlistMatches(pl)));
-      updated++;
-    } catch { /* not saved to this folder */ }
+  let made = 0;
+  if (cplan?.fill.length) {
+    const r = await makeCovers(state.root, state.tracks.filter(playable), cplan.fill, { existing: state.coverDirs });
+    made = r.made;
   }
-  toast(`Moved ${done.length} file${done.length === 1 ? '' : 's'}${removed ? `, removed ${removed} empty folder${removed === 1 ? '' : 's'}` : ''}${updated ? `, updated ${updated} playlist file${updated === 1 ? '' : 's'}` : ''}${failed.length ? `. ${failed.length} failed: ${failed[0].error}` : '.'}`, 6000);
+  // Files moved, so point every playlist at the new paths: the ones beside the music and, for
+  // ReChord, its RECHORD/ folder (lists made on the player too). Lines for files that didn't move,
+  // and everything else in the file, stay as they were.
+  let updated = 0;
+  if (moves.size) {
+    const dirs = [...new Set(['', state.fw.listsDir])];
+    for (const dir of dirs) {
+      for (const f of await listPlaylistFiles(state.root, dir)) {
+        try {
+          const r = rewriteM3u(await (await f.handle.getFile()).text(), moves, dir);
+          if (r.changed) {
+            await writeFileData(f.handle, r.text);
+            updated++;
+          }
+        } catch (e) {
+          console.error('playlist', dir, f.name, e);
+        }
+      }
+    }
+  }
+  render();
+  const coverNote = cres.followed || made ? `, ${cres.followed + made} cover${cres.followed + made === 1 ? '' : 's'} kept or made` : '';
+  toast(`Moved ${done.length} file${done.length === 1 ? '' : 's'}${coverNote}${removed ? `, removed ${removed} empty folder${removed === 1 ? '' : 's'}` : ''}${updated ? `, updated ${updated} playlist file${updated === 1 ? '' : 's'}` : ''}${failed.length ? `. ${failed.length} failed: ${failed[0].error}` : '.'}`, 6000);
 }
 
 async function fixIssue(issue) {
@@ -694,10 +820,10 @@ async function saveCfg() {
   const text = document.getElementById('cfg').value;
   if (!(await needWrite())) return;
   try {
-    const h = await state.root.getFileHandle('RECHO.CFG');
+    const h = await state.root.getFileHandle(state.fw.cfg);
     await writeFileData(h, text);
     state.cfg = text;
-    toast('Saved RECHO.CFG');
+    toast(`Saved ${state.fw.cfg}`);
   } catch (e) {
     toast(`Couldn't save: ${e.message}`);
   }

@@ -1,12 +1,17 @@
 // File System Access helpers: walking folders, moving files, reading/writing text.
 
 import { isAudio } from './rules.js';
+import { COVER_NAME } from './covers.js';
 
 const SKIP_DIRS = new Set(['System Volume Information', '$RECYCLE.BIN', '.Trashes', '.Spotlight-V100', '.fseventsd']);
 
-/** Recursively list audio files: [{ path, name, dir, handle, parent }]. */
+/**
+ * Recursively list audio files: [{ path, name, dir, handle, parent }]. The array also carries
+ * `coverDirs`: the folders holding a ReChord cover56.rgb.
+ */
 export async function walk(root, onProgress) {
   const out = [];
+  out.coverDirs = new Set();
   async function rec(dirHandle, prefix) {
     for await (const [name, handle] of dirHandle.entries()) {
       if (name.startsWith('.') || name.startsWith('._')) continue;
@@ -16,6 +21,8 @@ export async function walk(root, onProgress) {
       } else if (isAudio(name)) {
         out.push({ path: prefix ? `${prefix}/${name}` : name, name, dir: prefix, handle, parent: dirHandle });
         if (onProgress && out.length % 25 === 0) onProgress(out.length);
+      } else if (name.toLowerCase() === COVER_NAME) {
+        out.coverDirs.add(prefix);
       }
     }
   }
@@ -128,6 +135,17 @@ export async function removeEmptyDirs(root) {
   }
   await rec(root);
   return removed;
+}
+
+/** The .m3u / .m3u8 files directly in folder `dir` ('' = root): [{ name, handle }]. Missing folder: []. */
+export async function listPlaylistFiles(root, dir) {
+  const out = [];
+  let d;
+  try { d = await getDir(root, dir); } catch { return out; }
+  for await (const [name, h] of d.entries()) {
+    if (h.kind === 'file' && /\.m3u8?$/i.test(name) && !name.startsWith('.')) out.push({ name, handle: h });
+  }
+  return out;
 }
 
 export async function readTextFile(root, name) {

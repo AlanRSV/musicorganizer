@@ -1,7 +1,12 @@
 # Echo Library
 
 A web app for browsing and organizing the music on a **Snowsky Echo Mini** running the
-[RECHO](https://recho.atzkey.workers.dev/) firmware, or any music folder on your computer.
+[ReChord](https://github.com/AlanRSV/ReChord) or [RECHO](https://recho.atzkey.workers.dev/) firmware,
+or any music folder on your computer.
+
+Pick the firmware under **Player firmware** in the sidebar. It's chosen for you when the folder shows
+which one it's for (a `RECHORD` folder or `RECHORD.CFG` for ReChord, `RECHO.CFG` for RECHO). It decides
+which formats count as playable, where playlists are saved and which settings file is edited.
 
 Everything runs in your browser using the File System Access API. Music files are read and
 changed on your own computer and are never uploaded.
@@ -9,12 +14,13 @@ changed on your own computer and are never uploaded.
 ## What it does
 
 - **Albums:** grid of albums built from tags (title, artist, album, track #), with embedded cover art when files have it, search and format filters.
-- **Library health:** flags files RECHO can't play (AAC, ALAC, APE, Opus, over 192 kHz or 24-bit), missing tags, duplicates, and folders whose file names sort differently from track numbers.
+- **Library health:** flags files the player can't play (on RECHO: AAC, ALAC, APE, Opus, over 192 kHz or 24-bit; ReChord plays all of those), missing tags, duplicates, and folders whose file names sort differently from track numbers.
 - **Tag editor:** edit a single track's tags, or album-wide fields for every track at once (including auto-numbering).
 - **Player preview:** a recreation of RECHO’s 320×170 interface, based on the screenshots on the RECHO site: header with volume and battery, on-screen labels for the five buttons, main menu, file browser, now playing, settings, a working 10-band equalizer and a stereo spectrum waterfall. It browses the folder the way RECHO does and plays the real audio. It doesn’t run the firmware, so small details may differ.
-- **Organize folders:** rename and move files into a pattern such as `{albumartist}/{album}/{track:02} - {title}`, with a full before/after preview, a downloadable change list, and FAT32/exFAT-safe names.
-- **Playlists:** import a Spotify playlist (CSV from [exportify.app](https://exportify.app/)) or a pasted `Artist - Title` list, see which songs are already in the folder, download the missing ones as a CSV (ready for the Nicotine+ plugin), and save an `.m3u` playlist file. Saved playlist files are rewritten automatically after organizing.
-- **Player settings:** view and edit `RECHO.CFG` when the player's root is opened.
+- **Organize folders:** rename and move files into a pattern such as `{albumartist}/{album}/{track:02} - {title}`, with a full before/after preview, a downloadable change list, and FAT32/exFAT-safe names. Afterwards every playlist (beside the music, and ReChord's `RECHORD/` folder, including lists made on the player) is pointed at the new paths; nothing else in those files changes.
+- **Playlists:** import a Spotify playlist (CSV from [exportify.app](https://exportify.app/)) or a pasted `Artist - Title` list, see which songs are already in the folder, download the missing ones as a CSV (ready for the Nicotine+ plugin), and save an `.m3u` playlist file. RECHO: saved beside the music. ReChord: saved in `RECHORD/` with paths from there (`../Artist/Album/...`), within ReChord's limits (file names under 32 bytes, 20 lists including favourites, 2,048 songs, 299-byte lines).
+- **Now Playing covers (ReChord):** ReChord shows an album's cover from a 56×56 `cover56.rgb` file in its folder. Organize → **Make missing covers** makes them from the folder's cover image (`cover`/`folder`/`front`/`album` `.jpg`/`.png`) or the tracks' embedded art, in the browser. When Organize moves an album, its cover goes with it; albums that are split up get new ones.
+- **Player settings:** view and edit `RECHO.CFG` or `RECHORD.CFG` when the player's root is opened.
 
 ## Nicotine+ plugin
 
@@ -43,5 +49,6 @@ npm test         # logic tests
 ## Notes
 
 - Test on a **copy** of a music folder first.
-- With RECHO, only the internal storage shows up over USB. Use a card reader to organize the microSD card.
+- With RECHO, only the internal storage shows up over USB. Use a card reader to organize the microSD card. ReChord shows both.
+- The Player preview imitates RECHO's screens. For ReChord, use its simulator, which runs the real firmware code.
 - Moving files can reset RECHO's resume position.

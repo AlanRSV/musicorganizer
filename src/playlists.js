@@ -1,7 +1,36 @@
 // Pure logic for importing playlists (Exportify CSV or pasted lists) and matching them to local files.
 // Tested in test/playlists.test.js.
 
-import { naturalCompare } from './rules.js';
+import { naturalCompare, sanitizeSegment, FIRMWARES } from './rules.js';
+
+const utf8Len = (s) => new TextEncoder().encode(s).length;
+
+/**
+ * ReChord's playlist limits (ReChord firmware/services/lib_m3u.h): 20 lists shown (its favourites
+ * included), 2048 entries a list, lines cut at 299 bytes, file names under 32 bytes (longer: not listed).
+ */
+export const RECHORD_LISTS = { maxLists: 20, maxEntries: 2048, maxLineBytes: 299, maxFileNameBytes: 31 };
+
+/** Where a playlist file goes ('' = the folder's root) and its name, for the chosen firmware. */
+export function playlistFileName(name, fw = FIRMWARES.recho) {
+  let stem = sanitizeSegment(name, 'Playlist');
+  if (!fw.listsDir) return `${stem}.m3u`;
+  // ReChord writes FAVORITE.M3U and PL_001..PL_999.M3U itself: never take those names.
+  if (/^(favorite|pl_\d{3})$/i.test(stem)) stem += '_';
+  while (utf8Len(`${stem}.m3u`) > RECHORD_LISTS.maxFileNameBytes) {
+    stem = [...stem].slice(0, -1).join('').replace(/[. ]+$/, '');
+  }
+  return `${stem || 'Playlist'}.m3u`;
+}
+
+/** Path from folder `fromDir` to `path` (both relative to the root, '/'-separated). */
+function relativePath(fromDir, path) {
+  const from = fromDir ? fromDir.split('/') : [];
+  const to = path.split('/');
+  let i = 0;
+  while (i < from.length && i < to.length - 1 && from[i].toLowerCase() === to[i].toLowerCase()) i++;
+  return [...Array(from.length - i).fill('..'), ...to.slice(i)].join('/');
+}
 
 /** RFC 4180-style CSV parser: quoted fields, escaped quotes, newlines inside quotes. */
 export function parseCsv(text) {
@@ -134,18 +163,80 @@ export function matchPlaylist(rows, tracks) {
   });
 }
 
-/** Build an extended M3U playlist. Paths are relative to the folder the playlist is saved in. */
-export function buildM3u(name, matches) {
+/**
+ * Build an extended M3U playlist. Paths are relative to `listsDir`, the folder the playlist is saved
+ * in ('' = the root). Returns { text, written, tooLong, cut }: entries whose path line is longer than
+ * maxLineBytes are left out (tooLong), and entries past maxEntries are cut.
+ */
+export function buildPlaylist(name, matches, { listsDir = '', maxEntries = Infinity, maxLineBytes = Infinity } = {}) {
   const lines = ['#EXTM3U', `#PLAYLIST:${name}`];
+  let written = 0, tooLong = 0, cut = 0;
   for (const m of matches) {
     if (!m.track) continue;
+    const line = relativePath(listsDir, m.track.path);
+    if (utf8Len(line) > maxLineBytes) { tooLong++; continue; }
+    if (written >= maxEntries) { cut++; continue; }
     const secs = Math.round(m.track.format?.duration || (m.row.durationMs || 0) / 1000) || -1;
     const artist = m.track.tags?.artist || m.row.artists.join(', ');
     const title = m.track.tags?.title || m.row.title;
     lines.push(`#EXTINF:${secs},${artist ? artist + ' - ' : ''}${title}`);
-    lines.push(m.track.path);
+    lines.push(line);
+    written++;
   }
-  return lines.join('\r\n') + '\r\n';
+  return { text: lines.join('\r\n') + '\r\n', written, tooLong, cut };
+}
+
+/** The playlist as the chosen firmware wants it: { dir, fileName, text, written, tooLong, cut }. */
+export function playlistFor(name, matches, fw = FIRMWARES.recho) {
+  const limits = fw.listsDir ? { maxEntries: RECHORD_LISTS.maxEntries, maxLineBytes: RECHORD_LISTS.maxLineBytes } : {};
+  return { dir: fw.listsDir, fileName: playlistFileName(name, fw), ...buildPlaylist(name, matches, { listsDir: fw.listsDir, ...limits }) };
+}
+
+/** Extended M3U with paths from the root (the RECHO layout: the playlist sits beside the music). */
+export function buildM3u(name, matches) {
+  return buildPlaylist(name, matches).text;
+}
+
+/**
+ * Point a playlist's entries at files that moved. `moves` maps old -> new paths (relative to the
+ * root, '/'-separated; looked up case-insensitively); `listDir` is the folder the playlist is in.
+ * Reads the path forms ReChord reads: relative ("..", "."), from the root ("/x", "\x", "X:\x"),
+ * '\' or '/'. Each changed line keeps its form and separator; device paths ("/Internal/...",
+ * "/SD/..."), URLs and lines for files that didn't move are left as they are.
+ * Returns { text, changed }.
+ */
+export function rewriteM3u(text, moves, listDir = '') {
+  const byLower = new Map([...moves].map(([from, to]) => [from.toLowerCase(), to]));
+  let changed = 0;
+  const parts = text.split(/(\r?\n)/);
+  for (let i = 0; i < parts.length; i += 2) {
+    const raw = parts[i];
+    const line = raw.trim();
+    if (!line || line.startsWith('#') || /^[a-z][a-z0-9+.-]*:\/\//i.test(line)) continue;
+    const back = line.includes('\\') && !line.includes('/');
+    const p = line.replace(/\\/g, '/');
+    let rooted, form;
+    const drive = p.match(/^([A-Za-z]:)\/(.*)$/);
+    if (drive) { rooted = drive[2]; form = (x) => `${drive[1]}/${x}`; }
+    else if (/^\/(internal|sd)\//i.test(p)) continue;
+    else if (p.startsWith('/')) { rooted = p.replace(/^\/+/, ''); form = (x) => `/${x}`; }
+    else {
+      const segs = listDir ? listDir.split('/') : [];
+      for (const s of p.split('/')) {
+        if (s === '..') segs.pop();
+        else if (s && s !== '.') segs.push(s);
+      }
+      rooted = segs.join('/');
+      form = (x) => relativePath(listDir, x);
+    }
+    const to = byLower.get(rooted.toLowerCase());
+    if (!to) continue;
+    let out = form(to);
+    if (back) out = out.replace(/\//g, '\\');
+    parts[i] = raw.replace(line, () => out);   // (a function: no "$&" patterns from file names)
+    changed++;
+  }
+  return { text: parts.join(''), changed };
 }
 
 /**
