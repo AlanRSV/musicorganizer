@@ -398,32 +398,31 @@ function downloadText(name, text, type = 'text/plain') {
 
 // ----- Player preview -----
 function renderPreview() {
-  const btn = (key, label, sub) => `<button type="button" class="pk" data-key="${key}" aria-label="${label}"><span>${label}</span>${sub ? `<small>${sub}</small>` : ''}</button>`;
+  const names = ['Vol −', 'Vol +', 'Play', 'Menu', 'Back'];
+  const btn = (key, label) => `<button type="button" class="pk" data-key="${key}" aria-label="${label}"><span>${label}</span><small></small></button>`;
   return `
     <div class="head"><div><h1>Player preview</h1>
-      <div class="sub" style="max-width:720px">A stand-in for the Echo Mini's 170×320 screen, browsing this folder the way RECHO does and playing real audio. It isn't the real firmware: screens and colours are approximate.</div></div></div>
+      <div class="sub" style="max-width:760px">A recreation of RECHO’s 320×170 screen, based on the screenshots on the RECHO site. It browses this folder the way the player does and plays the real audio, EQ included. It doesn’t run the firmware, so small details may differ.</div></div></div>
     <div class="preview-wrap">
       <div class="pdevice" id="device">
-        <div class="ps-bezel"><div class="ps-screen" role="img" aria-label="Player screen"></div></div>
-        <div class="pk-grid">
-          ${btn('back', 'Back')}${btn('menu', 'Menu')}${btn('play', 'Play')}
-          ${btn('down', 'Vol −')}${btn('up', 'Vol +')}${btn('power', 'Power')}
-        </div>
+        <div class="rc-bezel"><div class="rc-screen" role="img" aria-label="Player screen"></div></div>
+        <div class="pk-row">${names.map((n, i) => btn(i, n)).join('')}</div>
+        <div class="pk-power">${`<button type="button" class="pk pk-small" data-key="power" aria-label="Power"><span>Power</span><small>hold: off</small></button>`}
+          <span class="faint" style="font-size:13px">Each button does what the label above it says. Hold for half a second for the “hold” action.</span></div>
       </div>
-      <div class="card" style="flex:1 1 320px;display:flex;flex-direction:column;gap:14px;min-width:0">
-        <h2>Buttons</h2>
-        <p class="muted" style="margin:0;font-size:14px">Click for a press, hold for half a second for a hold. The keyboard works too.</p>
+      <div class="card" style="flex:1 1 280px;display:flex;flex-direction:column;gap:12px;min-width:0">
+        <h2>Keyboard</h2>
         <div class="table-wrap" style="border:0;background:none"><table style="min-width:0">
-          <thead><tr><th>Button</th><th>Press</th><th>Hold</th></tr></thead>
           <tbody>
-            <tr><td><b>Menu</b> <span class="mono faint">M</span></td><td>Files ↔ Now playing</td><td>Main menu</td></tr>
-            <tr><td><b>Back</b> <span class="mono faint">Esc</span></td><td>Up a folder · previous track</td><td>Change play mode</td></tr>
-            <tr><td><b>Play</b> <span class="mono faint">Enter</span></td><td>Open · play · pause</td><td>Play whole folder · next track</td></tr>
-            <tr><td><b>Vol +/−</b> <span class="mono faint">↑ ↓</span></td><td>Move selection · volume</td><td>Jump by letter · repeat</td></tr>
-            <tr><td><b>Power</b> <span class="mono faint">P</span></td><td>Screen on/off</td><td>Power off</td></tr>
+            <tr><td class="mono">↑ ↓</td><td>Up / down in lists, volume while playing</td></tr>
+            <tr><td class="mono">Enter</td><td>Play button (open, pause)</td></tr>
+            <tr><td class="mono">M</td><td>Menu button</td></tr>
+            <tr><td class="mono">Esc</td><td>Back button</td></tr>
+            <tr><td class="mono">1 – 5</td><td>The five buttons, left to right</td></tr>
+            <tr><td class="mono">P</td><td>Power</td></tr>
           </tbody>
         </table></div>
-        <p class="faint" style="margin:0;font-size:13px">With the screen off, hold Play for the next track and Back for the previous one. Volume moves in 1 dB steps and stops at −10 dB, like RECHO. The microSD entry is a placeholder.</p>
+        <p class="faint" style="margin:0;font-size:13px">Hold a key for its hold action. With the screen off, hold Play for the next track and Back for the previous one. Volume moves in 1 dB steps and stops at −10 dB. The microSD entry is a placeholder.</p>
       </div>
     </div>`;
 }

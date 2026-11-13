@@ -1,20 +1,24 @@
-// Player preview: an approximation of RECHO's screens and buttons on a 170x320 display, driven by the
-// opened folder. It plays real audio through the browser. Layout and colours are our own guesses: the
-// RECHO site describes behaviour but not exact visuals.
+// Player preview: a recreation of RECHO's 320x170 landscape UI, based on the screenshots on the RECHO
+// site, driven by the opened folder and playing real audio (with a working 10-band EQ).
+// Five soft keys sit under the screen; each screen's footer says what they do (press / hold).
 
 import { listDir, collectUnder, jumpByName, Queue, PLAY_MODES, clampVolume, dbToGain, fmtTime } from './device.js';
-import { stemOf } from './rules.js';
+import { stemOf, extOf } from './rules.js';
 
-const W = 170, H = 320, BAR = 16;
+const W = 320, H = 170, HEAD = 18, FOOT = 24;
+const BODY = H - HEAD - FOOT;
 const HOLD_MS = 500, REPEAT_MS = 110;
-const MENU = ['Files', 'Now playing', 'Spectrum', 'USB disk', 'Settings', 'Supporters'];
+const EQ_FREQS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+const MODE_LABEL = { 'in order': 'normal', shuffle: 'shuffle', 'repeat track': 'repeat one', 'repeat all': 'repeat all', 'infinite shuffle': 'infinite' };
+const MODE_ICON = { 'in order': '→|', shuffle: '⤨', 'repeat track': '↻1', 'repeat all': '↻', 'infinite shuffle': '∞' };
+const RG = ['off', 'track', 'album', 'auto'];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const P = {
   getTracks: () => [],
   rootName: 'Internal',
   screen: 'menu',
-  lastScreen: 'menu',
+  returnTo: 'files',
   on: true,
   poweredOff: false,
   menuIndex: 0,
@@ -24,18 +28,24 @@ const P = {
   indexStack: [],
   tags: true,
   mode: 'in order',
-  volume: -30,
+  volume: -40,
+  replayGain: 'off',
+  brightness: 8,
+  eqOn: false,
+  eq: Array(10).fill(0),
+  eqBand: 0,
   queue: null,
   track: null,
-  overlay: null,
-  overlayUntil: 0,
+  message: null,
+  messageUntil: 0,
   audio: null,
   ctx: null,
-  analyser: null,
-  gain: null,
   url: null,
-  markNext: null,
   host: null,
+  // audio graph
+  pre: null, bands: [], vol: null, anL: null, anR: null,
+  // waterfall
+  marks: [], trackNo: 0, lastCol: 0, colsSinceStart: 0,
 };
 
 // ---------- audio ----------
@@ -44,30 +54,59 @@ function ensureAudio() {
   P.audio = new Audio();
   P.audio.preload = 'auto';
   P.audio.addEventListener('ended', () => advance(true));
-  P.audio.addEventListener('error', () => { flash("Can't play"); advance(true); });
+  P.audio.addEventListener('error', () => { flash("can't play this file"); });
   try {
-    P.ctx = new AudioContext();
-    const src = P.ctx.createMediaElementSource(P.audio);
-    P.analyser = P.ctx.createAnalyser();
-    P.analyser.fftSize = 1024;
-    P.analyser.smoothingTimeConstant = 0.6;
-    P.gain = P.ctx.createGain();
-    src.connect(P.analyser); // waterfall sees the signal before volume
-    src.connect(P.gain).connect(P.ctx.destination);
+    const ctx = (P.ctx = new AudioContext());
+    const src = ctx.createMediaElementSource(P.audio);
+    P.pre = ctx.createGain();
+    P.bands = EQ_FREQS.map((f) => {
+      const b = ctx.createBiquadFilter();
+      b.type = 'peaking';
+      b.frequency.value = f;
+      b.Q.value = 1.41;
+      return b;
+    });
+    P.vol = ctx.createGain();
+    let node = src.connect(P.pre);
+    for (const b of P.bands) node = node.connect(b);
+    node.connect(P.vol).connect(ctx.destination);
+    // Waterfall taps the EQ'd signal before volume, per channel.
+    const split = ctx.createChannelSplitter(2);
+    const stereo = ctx.createGain(); // upmix mono files so both L and R show
+    stereo.channelCount = 2;
+    stereo.channelCountMode = 'explicit';
+    stereo.channelInterpretation = 'speakers';
+    node.connect(stereo).connect(split);
+    P.anL = ctx.createAnalyser();
+    P.anR = ctx.createAnalyser();
+    for (const a of [P.anL, P.anR]) { a.fftSize = 2048; a.smoothingTimeConstant = 0.5; }
+    split.connect(P.anL, 0);
+    split.connect(P.anR, 1);
   } catch {
-    P.ctx = null; // fall back to element volume
+    P.ctx = null;
   }
   applyVolume();
+  applyEq();
 }
 
 function applyVolume() {
   if (!P.audio) return;
   const g = dbToGain(P.volume);
-  if (P.gain) P.gain.gain.value = g; else P.audio.volume = Math.min(1, g);
+  if (P.vol) P.vol.gain.value = g; else P.audio.volume = Math.min(1, g);
+}
+
+function precut() {
+  return P.eqOn ? -Math.max(0, ...P.eq) : 0;
+}
+
+function applyEq() {
+  if (!P.bands.length) return;
+  P.bands.forEach((b, i) => { b.gain.value = P.eqOn ? P.eq[i] : 0; });
+  P.pre.gain.value = 10 ** (precut() / 20);
 }
 
 async function playIndex(i) {
-  if (i == null || !P.queue) { stop(); return; }
+  if (i == null || !P.queue) { stopAtEnd(); return; }
   ensureAudio();
   const t = P.queue.items[i];
   P.track = t;
@@ -77,23 +116,23 @@ async function playIndex(i) {
     P.audio.src = P.url;
     await P.ctx?.resume();
     await P.audio.play();
-    P.markNext = t;
+    P.marks.push({ x: W - 1, label: `${++P.trackNo} · ${P.tags ? (t.tags.title || stemOf(t.name)) : stemOf(t.name)}`, dur: t.format?.duration || 0, fresh: true });
   } catch (e) {
-    if (e.name !== 'AbortError') flash("Can't play");
+    if (e.name !== 'AbortError') flash("can't play this file");
   }
   draw();
 }
 
-function stop() {
+function stopAtEnd() {
   P.audio?.pause();
-  P.track = null;
-  P.queue = null;
   draw();
 }
 
 function advance(auto) {
   if (!P.queue) return;
-  playIndex(P.queue.next(auto));
+  const i = P.queue.next(auto);
+  if (i == null) return stopAtEnd();
+  playIndex(i);
 }
 
 function previous() {
@@ -104,13 +143,17 @@ function previous() {
 
 function togglePause() {
   if (!P.audio || !P.track) return;
-  if (P.audio.paused) { P.ctx?.resume(); P.audio.play(); } else P.audio.pause();
+  if (P.audio.paused) {
+    if (P.audio.ended) P.audio.currentTime = 0;
+    P.ctx?.resume(); P.audio.play();
+  } else P.audio.pause();
   draw();
 }
 
 function startQueue(items, start) {
   if (!items.length) return;
   P.queue = new Queue(items, start, P.mode);
+  P.trackNo = 0;
   playIndex(P.queue.current);
   go('now');
 }
@@ -118,324 +161,482 @@ function startQueue(items, start) {
 function cycleMode() {
   P.mode = PLAY_MODES[(PLAY_MODES.indexOf(P.mode) + 1) % PLAY_MODES.length];
   P.queue?.setMode(P.mode);
-  flash(P.mode[0].toUpperCase() + P.mode.slice(1));
+  flash(`play mode: ${MODE_LABEL[P.mode]}`);
 }
 
 function changeVolume(step) {
   P.volume = clampVolume(P.volume + step);
   applyVolume();
-  flash(`${String(P.volume).replace("-", "−")} dB`);
-}
-
-function flash(text) {
-  P.overlay = text;
-  P.overlayUntil = performance.now() + 1100;
   draw();
 }
 
-// ---------- navigation ----------
+function flash(text) {
+  P.message = text;
+  P.messageUntil = performance.now() + 1300;
+  draw();
+}
+
 function go(screen) {
-  if (screen !== P.screen) P.lastScreen = P.screen;
+  if (screen === 'menu' && P.screen !== 'menu') P.returnTo = P.screen;
   P.screen = screen;
   draw();
 }
 
-function entries() {
+// ---------- screens: what each soft key does ----------
+// Keys in order under the screen: vol−, vol+, play, menu, back.
+const KEYS = ['volDown', 'volUp', 'play', 'menu', 'back'];
+
+function fileEntries() {
   if (P.dir === null) return [{ type: 'volume', name: P.rootName || 'Internal', path: '' }, { type: 'volume', name: 'microSD', path: null }];
   return listDir(P.getTracks(), P.dir);
 }
 
-function filesAction(key, hold) {
-  const list = entries();
-  const sel = list[P.index];
-  if (key === 'up' || key === 'down') {
-    const dir = key === 'up' ? -1 : 1;
-    P.index = hold ? jumpByName(list, P.index, dir) : Math.max(0, Math.min(list.length - 1, P.index + dir));
-    return draw();
-  }
-  if (key === 'back') {
-    if (hold) return cycleMode();
-    if (P.dir === null) return;
-    P.dir = P.dir === '' ? null : (P.dir.includes('/') ? P.dir.slice(0, P.dir.lastIndexOf('/')) : '');
-    P.index = P.indexStack.pop() ?? 0;
-    return draw();
-  }
-  if (key === 'play' && sel) {
-    if (sel.type === 'volume' && sel.path === null) return flash('No card in preview');
-    if (hold) {
-      if (sel.type === 'file') return advance(false);
-      return startQueue(collectUnder(P.getTracks(), sel.path), 0);
+function moveSel(get, set, n, delta) { set((get() + delta + n) % n); draw(); }
+
+const MENU_ITEMS = [
+  ['Files', 'files', 'folder'],
+  ['Now playing', 'now', 'tape'],
+  ['Spectrum', 'spectrum', 'wave'],
+  ['USB disk', null, 'usb'],
+  ['Settings', 'settings', 'gear'],
+  ['Supporters', 'supporters', 'heart'],
+];
+
+function settingsItems() {
+  return [
+    ['Play mode', MODE_LABEL[P.mode], () => cycleMode()],
+    ['Show tags', P.tags ? 'on' : 'off', () => { P.tags = !P.tags; }],
+    ['Equalizer', `${P.eqOn ? 'on' : 'off'} ›`, () => go('eq')],
+    ['ReplayGain', P.replayGain, () => { P.replayGain = RG[(RG.indexOf(P.replayGain) + 1) % RG.length]; }],
+    ['Gain change', '10 ms ramp', () => flash('set in RECHO.CFG')],
+    ['Brightness', `${P.brightness} / 8`, () => { P.brightness = P.brightness === 1 ? 8 : P.brightness - 1; }],
+  ];
+}
+
+function screenDef() {
+  switch (P.screen) {
+    case 'files': {
+      const list = fileEntries();
+      const sel = list[P.index];
+      const jump = (d) => { P.index = jumpByName(list, P.index, d); draw(); };
+      return {
+        keys: [
+          ['UP', '', () => moveSel(() => P.index, (v) => (P.index = v), list.length, -1), () => jump(-1)],
+          ['DOWN', '', () => moveSel(() => P.index, (v) => (P.index = v), list.length, 1), () => jump(1)],
+          ['OPEN', 'hold all', () => openEntry(list, sel), () => sel && sel.path !== null && sel.type !== 'file' && startQueue(collectUnder(P.getTracks(), sel.path), 0)],
+          ['PLAYING', 'hold menu', () => go('now'), () => go('menu')],
+          ['PARENT', '', () => parentDir()],
+        ],
+      };
     }
-    if (sel.type === 'file') {
-      const files = list.filter((e) => e.type === 'file');
-      return startQueue(files.map((e) => e.track), files.indexOf(sel));
+    case 'menu':
+      return {
+        keys: [
+          ['UP', '', () => moveSel(() => P.menuIndex, (v) => (P.menuIndex = v), MENU_ITEMS.length, -1)],
+          ['DOWN', '', () => moveSel(() => P.menuIndex, (v) => (P.menuIndex = v), MENU_ITEMS.length, 1)],
+          ['OPEN', '', () => { const t = MENU_ITEMS[P.menuIndex][1]; if (t) go(t); }],
+          ['CLOSE', '', () => go(P.returnTo || 'files')],
+          ['CLOSE', '', () => go(P.returnTo || 'files')],
+        ],
+      };
+    case 'settings': {
+      const items = settingsItems();
+      return {
+        keys: [
+          ['UP', '', () => moveSel(() => P.settingsIndex, (v) => (P.settingsIndex = v), items.length, -1)],
+          ['DOWN', '', () => moveSel(() => P.settingsIndex, (v) => (P.settingsIndex = v), items.length, 1)],
+          ['CHANGE', '', () => { items[P.settingsIndex][2](); draw(); }],
+          ['MENU', '', () => go('menu')],
+          ['MENU', '', () => go('menu')],
+        ],
+      };
     }
-    P.indexStack.push(P.index);
-    P.dir = sel.path;
-    P.index = 0;
-    draw();
+    case 'eq': {
+      const set = (v) => { P.eq[P.eqBand] = Math.max(-12, Math.min(12, v)); applyEq(); draw(); };
+      return {
+        keys: [
+          ['+1 dB', '', () => set(P.eq[P.eqBand] + 1)],
+          ['-1 dB', '', () => set(P.eq[P.eqBand] - 1)],
+          ['NEXT', 'hold 0 dB', () => { P.eqBand = (P.eqBand + 1) % 10; draw(); }, () => set(0)],
+          [P.eqOn ? 'EQ OFF' : 'EQ ON', '', () => { P.eqOn = !P.eqOn; applyEq(); draw(); }],
+          ['DONE', '', () => go('settings')],
+        ],
+      };
+    }
+    case 'now':
+      return {
+        keys: [
+          ['VOL-', '', () => changeVolume(-1), null, true],
+          ['VOL+', '', () => changeVolume(+1), null, true],
+          [P.audio && !P.audio.paused ? 'PAUSE' : 'PLAY', 'hold next', () => togglePause(), () => advance(false)],
+          ['FILES', 'hold menu', () => go('files'), () => go('menu')],
+          ['MODE', 'hold prev', () => cycleMode(), () => previous()],
+        ],
+      };
+    case 'spectrum':
+      return {
+        footer: false,
+        keys: [
+          ['', '', () => changeVolume(-1), null, true],
+          ['', '', () => changeVolume(+1), null, true],
+          ['', '', () => togglePause(), () => advance(false)],
+          ['', '', () => go('menu'), () => go('menu')],
+          ['', '', () => go('menu')],
+        ],
+      };
+    default: // supporters
+      return { keys: [['', ''], ['', ''], ['', ''], ['CLOSE', '', () => go('menu')], ['CLOSE', '', () => go('menu')]] };
   }
 }
 
-const SETTINGS = () => [
-  ['Equaliser', 'Off'],
-  ['ReplayGain', 'Off'],
-  ['Show tags', P.tags ? 'On' : 'Off'],
-  ['Play mode', P.mode],
-  ['Resume', 'Last track'],
-];
+function openEntry(list, sel) {
+  if (!sel) return;
+  if (sel.type === 'volume' && sel.path === null) return flash('no card in this preview');
+  if (sel.type === 'file') {
+    const files = list.filter((e) => e.type === 'file');
+    return startQueue(files.map((e) => e.track), files.indexOf(sel));
+  }
+  P.indexStack.push(P.index);
+  P.dir = sel.path;
+  P.index = 0;
+  draw();
+}
 
+function parentDir() {
+  if (P.dir === null) return;
+  P.dir = P.dir === '' ? null : (P.dir.includes('/') ? P.dir.slice(0, P.dir.lastIndexOf('/')) : '');
+  P.index = P.indexStack.pop() ?? 0;
+  draw();
+}
+
+/** A soft key (0–4) or 'power' was pressed or held. Returns true if the key repeats while held. */
 function press(key, hold = false) {
   if (key === 'power') {
-    if (hold) {
-      P.audio?.pause();
-      P.poweredOff = true;
-      P.on = false;
-      return draw();
-    }
+    if (hold) { P.audio?.pause(); P.poweredOff = true; P.on = false; return draw(); }
     if (P.poweredOff) { P.poweredOff = false; P.on = true; P.screen = 'menu'; return draw(); }
     P.on = !P.on;
     return draw();
   }
   if (P.poweredOff) return;
   if (!P.on) {
-    // Pocket controls with the screen off
-    if (hold && key === 'play') advance(false);
-    if (hold && key === 'back') previous();
+    // Pocket controls with the screen off: hold play = next, hold back = previous.
+    if (hold && key === 2) advance(false);
+    if (hold && key === 4) previous();
     return;
   }
-  if (key === 'menu') return hold ? go('menu') : go(P.screen === 'files' ? 'now' : 'files');
+  const def = screenDef().keys[key];
+  if (!def) return;
+  const [, , onPress, onHold] = def;
+  if (hold && onHold) onHold();
+  else if (!hold && onPress) onPress();
+}
 
-  switch (P.screen) {
-    case 'menu':
-      if (key === 'up') P.menuIndex = (P.menuIndex + MENU.length - 1) % MENU.length;
-      if (key === 'down') P.menuIndex = (P.menuIndex + 1) % MENU.length;
-      if (key === 'play') return go(['files', 'now', 'spectrum', 'usb', 'settings', 'supporters'][P.menuIndex]);
-      if (key === 'back') return go(P.lastScreen === 'menu' ? 'files' : P.lastScreen);
-      return draw();
-    case 'files':
-      return filesAction(key, hold);
-    case 'settings': {
-      const n = SETTINGS().length;
-      if (key === 'up') P.settingsIndex = (P.settingsIndex + n - 1) % n;
-      if (key === 'down') P.settingsIndex = (P.settingsIndex + 1) % n;
-      if (key === 'play') {
-        if (P.settingsIndex === 2) P.tags = !P.tags;
-        else if (P.settingsIndex === 3) cycleMode();
-        else flash('Edit in RECHO.CFG');
-      }
-      if (key === 'back') return go('menu');
-      return draw();
-    }
-    case 'now':
-    case 'spectrum':
-      if (key === 'up') return changeVolume(+1);
-      if (key === 'down') return changeVolume(-1);
-      if (key === 'play') return hold ? advance(false) : togglePause();
-      if (key === 'back') {
-        if (hold) return cycleMode();
-        return P.screen === 'spectrum' ? go('menu') : previous();
-      }
-      return;
-    default:
-      if (key === 'back') go('menu');
-  }
+function repeats(key) {
+  if (!P.on || key === 'power') return false;
+  return !!screenDef().keys[key]?.[4];
 }
 
 // ---------- drawing ----------
-const battery = `<svg width="18" height="9" viewBox="0 0 18 9" aria-hidden="true"><rect x=".5" y=".5" width="15" height="8" rx="1.5" fill="none" stroke="#c9ccd2"/><rect x="16" y="3" width="1.5" height="3" fill="#c9ccd2"/><rect x="2" y="2" width="2.4" height="5" fill="#c9ccd2"/><rect x="5.2" y="2" width="2.4" height="5" fill="#c9ccd2"/><rect x="8.4" y="2" width="2.4" height="5" fill="#c9ccd2"/></svg>`;
+const ICONS = {
+  folder: '<path d="M1.5 3.5h4l1.2 1.3h6.8v6.7h-12z" />',
+  tape: '<circle cx="4.5" cy="7.5" r="2.5"/><circle cx="11.5" cy="7.5" r="2.5"/><path d="M4.5 10h7"/>',
+  wave: '<path d="M1 8c2-5 4-5 5 0s3 5 5 0 3-3 4 0"/>',
+  usb: '<path d="M2 8h11M10 5.5l3 2.5-3 2.5M5 8l2-3h2M7 8l1.5 2.5h1.5"/>',
+  gear: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
+  heart: '<path d="M8 13.5S1.8 9.6 1.8 5.6A3 3 0 0 1 8 4.3a3 3 0 0 1 6.2 1.3c0 4-6.2 7.9-6.2 7.9z"/>',
+  menu: '<path d="M2 4h12M2 8h12M2 12h12"/>',
+  speaker: '<path d="M2 6h2.5L8 3.2v9.6L4.5 10H2z"/><path d="M10.5 6a3 3 0 0 1 0 4"/>',
+};
+const icon = (name, size = 11) => `<svg class="rc-ico" width="${size}" height="${size}" viewBox="0 0 16 16" aria-hidden="true">${ICONS[name]}</svg>`;
+const batteryIcon = '<svg width="17" height="9" viewBox="0 0 17 9" aria-hidden="true"><rect x=".5" y=".5" width="14" height="8" rx="1" fill="none" stroke="#fff"/><rect x="15" y="2.8" width="1.6" height="3.4" fill="#fff"/><rect x="2" y="2" width="3" height="5" fill="#fff"/><rect x="6" y="2" width="3" height="5" fill="#fff"/><rect x="10" y="2" width="3" height="5" fill="#fff"/></svg>';
 
-function statusBar(label) {
-  const playing = P.track && P.audio && !P.audio.paused;
-  return `<div class="ps-bar"><span>${playing ? '▶' : P.track ? '❚❚' : ''} ${esc(label)}</span>${battery}</div>`;
+function header(left) {
+  return `<div class="rc-head"><div class="rc-hl">${left}</div><div class="rc-hr">${icon('speaker')}<span>${P.volume} dB</span>${batteryIcon}</div></div>`;
 }
 
-function listHtml(items, selected, render) {
-  const rowH = 19, visible = Math.floor((H - BAR) / rowH);
-  const top = Math.max(0, Math.min(selected - Math.floor(visible / 2), items.length - visible));
-  return `<div class="ps-list">${items.slice(top, top + visible).map((it, k) => {
+function footer(keys) {
+  return `<div class="rc-foot">${keys.map(([label, sub]) => `<div class="rc-fk"><span>${esc(label)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`).join('')}</div>`;
+}
+
+const ROWS = 6, ROW_H = BODY / ROWS;
+function list(items, selected, render) {
+  const top = Math.max(0, Math.min(selected - Math.floor(ROWS / 2) + 1, items.length - ROWS));
+  const thumb = items.length > ROWS ? `<div class="rc-scroll"><div style="top:${(top / items.length) * 100}%;height:${(ROWS / items.length) * 100}%"></div></div>` : '';
+  return `<div class="rc-list">${items.slice(top, top + ROWS).map((it, k) => {
     const i = top + k;
-    return `<div class="ps-row${i === selected ? ' sel' : ''}">${render(it, i)}</div>`;
-  }).join('')}${items.length ? '' : '<div class="ps-empty">Empty</div>'}</div>`;
+    return `<div class="rc-row${i === selected ? ' sel' : ''}${it.disabled ? ' dis' : ''}" style="height:${ROW_H}px">${render(it, i)}</div>`;
+  }).join('')}${items.length ? '' : '<div class="rc-empty">empty</div>'}${thumb}</div>`;
 }
 
-const folderIcon = '<svg width="10" height="9" viewBox="0 0 10 9" aria-hidden="true"><path d="M.5 1.5h3l1 1h5v6H.5z" fill="none" stroke="currentColor"/></svg>';
-const noteIcon = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M4 8V1.5l5-1V7" fill="none" stroke="currentColor"/><circle cx="2.6" cy="8" r="1.4" fill="currentColor"/><circle cx="7.6" cy="7" r="1.4" fill="currentColor"/></svg>';
+function formatLine(t) {
+  const ext = extOf(t.name).toUpperCase();
+  const f = t.format || {};
+  const parts = [];
+  if (f.sampleRate) parts.push(`${+(f.sampleRate / 1000).toFixed(1)} kHz`);
+  if (f.lossless && f.bitsPerSample) parts.push(`${f.bitsPerSample} bit`);
+  else if (f.bitrate) parts.push(`${Math.round(f.bitrate / 1000)} kbps`);
+  return `<span class="rc-badge">${esc(ext)}</span><svg width="16" height="9" viewBox="0 0 16 9" aria-hidden="true"><circle cx="4.5" cy="4.5" r="3.8" fill="none" stroke="#bbb"/><circle cx="11.5" cy="4.5" r="3.8" fill="none" stroke="#bbb"/></svg><span>${esc(parts.join(' · '))}</span>`;
+}
 
-function screenHtml() {
-  if (P.poweredOff) return '<div class="ps-off">Powered off<br><span>press power</span></div>';
-  if (!P.on) return '<div class="ps-off"></div>';
+function body() {
   const t = P.track;
   switch (P.screen) {
     case 'menu':
-      return statusBar('RECHO') + listHtml(MENU, P.menuIndex, (m) => esc(m));
+      return header(`${icon('menu')}<span>Menu</span>`) + list(MENU_ITEMS.map(([label, , ic], i) => ({ label, ic, disabled: i === 3 })), P.menuIndex,
+        (m) => `${icon(m.ic)}<span class="rc-grow">${esc(m.label)}</span>${m.disabled ? '<span class="rc-dim">no cable</span>' : '<span class="rc-chev">›</span>'}`);
     case 'files': {
-      const list = entries();
-      P.index = Math.min(P.index, Math.max(0, list.length - 1));
+      const items = fileEntries();
+      P.index = Math.min(P.index, Math.max(0, items.length - 1));
       const where = P.dir === null ? 'Files' : P.dir === '' ? (P.rootName || 'Internal') : P.dir.split('/').pop();
-      return statusBar(where) + listHtml(list, P.index, (e) => `${e.type === 'file' ? noteIcon : folderIcon}<span>${esc(e.name)}</span>`);
+      return header(`${icon('folder')}<span>${esc(where)}</span>`) + list(items, P.index,
+        (e) => `<span class="rc-grow">${esc(e.type === 'file' && P.tags === false ? e.name : e.name)}</span>${e.type === 'file' ? '' : '<span class="rc-chev">›</span>'}`);
     }
     case 'settings':
-      return statusBar('Settings') + listHtml(SETTINGS(), P.settingsIndex, ([k, v]) => `<span>${esc(k)}</span><span class="ps-val">${esc(v)}</span>`);
-    case 'usb':
-      return statusBar('USB disk') + '<div class="ps-msg">Connect to a computer to manage files.</div>';
-    case 'supporters':
-      return statusBar('Supporters') + '<div class="ps-msg">Shown on the real player.</div>';
-    case 'spectrum':
-      return statusBar('Spectrum') + `<canvas class="ps-canvas" width="${W}" height="${H - BAR}"></canvas>`;
+      return header(`${icon('gear')}<span>Settings</span>`) + list(settingsItems(), P.settingsIndex,
+        ([k, v]) => `<span class="rc-grow">${esc(k)}</span><span class="rc-val">${esc(v)}</span>`);
+    case 'eq': {
+      const rows = EQ_FREQS.map((f, i) => {
+        const v = P.eq[i];
+        const y = ((12 - v) / 24) * 64; // 0 = top (+12)
+        const sel = i === P.eqBand;
+        return `<div class="rc-band${sel ? ' sel' : ''}">
+          <div class="rc-track"><div class="rc-handle" style="top:${y}px"></div></div>
+          <div class="rc-bv">${v > 0 ? '+' : ''}${v}</div>
+          <div class="rc-bf">${f >= 1000 ? f / 1000 + 'k' : f}</div></div>`;
+      }).join('');
+      return header(`${icon('gear')}<span>Equalizer</span>`) + `<div class="rc-eq"><div class="rc-eqs">${P.eqOn ? `on, precut ${precut().toFixed(1)} dB` : 'off'}</div><div class="rc-bands">${rows}</div></div>`;
+    }
     case 'now': {
-      if (!t) return statusBar('Now playing') + '<div class="ps-msg">Nothing playing.<br>Pick a song in Files.</div>';
+      const q = P.queue;
+      const left = `${icon('tape')}<span>${P.audio && !P.audio.paused ? '▷' : '❚❚'} ${q ? q.pos + 1 : 0} / ${q ? q.items.length : 0}</span>`;
+      const head = `<div class="rc-head"><div class="rc-hl">${left}</div><div class="rc-hr"><span>${MODE_ICON[P.mode]}</span><span class="rc-sep">|</span>${icon('speaker')}<span>${P.volume} dB</span>${batteryIcon}</div></div>`;
+      if (!t) return head + '<div class="rc-empty" style="padding-top:44px">nothing playing</div>';
       const cur = P.audio?.currentTime || 0;
       const dur = (Number.isFinite(P.audio?.duration) && P.audio.duration) || t.format?.duration || 0;
       const pct = dur ? Math.min(100, (cur / dur) * 100) : 0;
-      const title = P.tags ? (t.tags.title || stemOf(t.name)) : t.name;
-      const lines = P.tags
-        ? [t.tags.artist, t.tags.album, t.tags.track ? `Track ${t.tags.track}` : ''].filter(Boolean)
-        : [t.dir || '/'];
-      const q = P.queue;
-      return statusBar(`${q ? q.pos + 1 : 1}/${q ? q.items.length : 1}`) + `
-        <div class="ps-now">
-          <div class="ps-title">${esc(title)}</div>
-          ${lines.map((l, i) => `<div class="ps-line${i ? ' dim' : ''}">${esc(l)}</div>`).join('')}
-          <div class="ps-spacer"></div>
-          <div class="ps-prog"><div style="width:${pct}%"></div></div>
-          <div class="ps-time">${fmtTime(cur)} of ${fmtTime(dur)}</div>
-          <div class="ps-mode">${esc(P.mode)}</div>
-        </div>`;
+      const title = P.tags ? (t.tags.title || stemOf(t.name)) : stemOf(t.name);
+      const l2 = P.tags ? t.tags.artist : (t.dir.split('/').pop() || '');
+      const l3 = P.tags ? t.tags.album : '';
+      return head + `<div class="rc-now">
+        <div class="rc-t1">${P.tags && t.tags.track ? `<span class="rc-no">${t.tags.track}</span>` : ''}<span>${esc(title)}</span></div>
+        <div class="rc-t2">${esc(l2 || '')}</div>
+        <div class="rc-t2">${esc(l3 || '')}</div>
+        <div class="rc-fmt">${formatLine(t)}</div>
+        <div class="rc-prog"><span>${fmtTime(cur)}</span><div class="rc-bar"><div style="width:${pct}%"></div></div><span>${fmtTime(dur)}</span></div>
+      </div>`;
     }
+    case 'supporters':
+      return header(`${icon('heart')}<span>Supporters</span>`) + '<div class="rc-empty" style="padding:30px 20px">The real player lists RECHO’s supporters here.</div>';
   }
   return '';
 }
 
 function draw() {
-  const el = P.host?.querySelector('.ps-screen');
+  const el = P.host?.querySelector('.rc-screen');
   if (!el || !el.isConnected) return;
-  const showOverlay = P.overlay && performance.now() < P.overlayUntil && P.on;
-  const html = screenHtml() + (showOverlay ? `<div class="ps-overlay">${esc(P.overlay)}</div>` : '');
-  // Keep the spectrum canvas alive between redraws so the waterfall keeps its history.
-  if (P.screen === 'spectrum' && P.on && el.querySelector('canvas')) {
-    el.querySelector('.ps-overlay')?.remove();
-    if (showOverlay) el.insertAdjacentHTML('beforeend', `<div class="ps-overlay">${esc(P.overlay)}</div>`);
+  el.style.filter = P.brightness < 8 ? `brightness(${0.35 + (0.65 * P.brightness) / 8})` : '';
+  if (P.poweredOff) { el.innerHTML = '<div class="rc-off">powered off · press power</div>'; return; }
+  if (!P.on) { el.innerHTML = '<div class="rc-off"></div>'; return; }
+  const def = screenDef();
+  const msg = P.message && performance.now() < P.messageUntil ? `<div class="rc-msg">${esc(P.message)}</div>` : '';
+  if (P.screen === 'spectrum') {
+    if (!el.querySelector('canvas')) {
+      el.innerHTML = `<canvas class="rc-canvas" width="${W}" height="${H}"></canvas>`;
+      initSpectrum(el.querySelector('canvas'));
+    }
+    el.querySelector('.rc-msg')?.remove();
+    if (msg) el.insertAdjacentHTML('beforeend', msg);
     return;
   }
-  el.innerHTML = html;
+  el.innerHTML = body() + (def.footer === false ? '' : footer(def.keys)) + msg;
+  // Keep the on-screen buttons' labels in step with the footer.
+  P.host.querySelectorAll('[data-key]').forEach((b) => {
+    const k = b.dataset.key;
+    if (k === 'power') return;
+    const lab = def.keys[+k]?.[0];
+    b.querySelector('small').textContent = lab || '';
+  });
 }
 
-// ---------- spectrum waterfall ----------
+// ---------- spectrum waterfall (stereo, time runs left to right) ----------
+const GUT = 40, PLOT_H = 64, PLOT_TOP = [6, 76], BAR_Y = 152, COLS_PER_SEC = 5;
+const F_MIN = 40, F_MAX = 20000;
+const CMAP = [[0, [0, 0, 4]], [0.18, [27, 12, 65]], [0.38, [96, 19, 110]], [0.55, [164, 44, 96]], [0.7, [221, 81, 58]], [0.85, [250, 152, 13]], [1, [252, 255, 164]]];
+function cmap(v) {
+  v = Math.max(0, Math.min(1, v));
+  for (let i = 1; i < CMAP.length; i++) {
+    if (v <= CMAP[i][0]) {
+      const [a, ca] = CMAP[i - 1], [b, cb] = CMAP[i];
+      const t = (v - a) / (b - a);
+      return ca.map((c, k) => Math.round(c + (cb[k] - c) * t));
+    }
+  }
+  return CMAP[CMAP.length - 1][1];
+}
+const yFor = (f) => PLOT_H - 1 - Math.round(((Math.log(f) - Math.log(F_MIN)) / (Math.log(F_MAX) - Math.log(F_MIN))) * (PLOT_H - 1));
+
+function initSpectrum(canvas) {
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, W, H);
+  g.fillStyle = '#ddd';
+  g.font = '9px Inter, sans-serif';
+  g.textAlign = 'right';
+  ['L', 'R'].forEach((ch, k) => {
+    const top = PLOT_TOP[k];
+    g.textAlign = 'left';
+    g.fillText(ch, 3, top + 8);
+    g.textAlign = 'right';
+    for (const [f, lab] of [[10000, '10k'], [1000, '1k'], [100, '100']]) g.fillText(lab, GUT - 4, top + yFor(f) + 3);
+    g.fillStyle = '#000';
+    g.fillRect(GUT, top, W - GUT, PLOT_H);
+    g.fillStyle = '#ddd';
+  });
+  P.lastCol = 0;
+}
+
+function spectrumColumn(an, top, g) {
+  const bins = new Float32Array(an.frequencyBinCount);
+  an.getFloatFrequencyData(bins);
+  const nyq = an.context.sampleRate / 2;
+  const col = g.createImageData(1, PLOT_H);
+  for (let y = 0; y < PLOT_H; y++) {
+    const f = Math.exp(Math.log(F_MIN) + ((PLOT_H - 1 - y) / (PLOT_H - 1)) * (Math.log(F_MAX) - Math.log(F_MIN)));
+    const db = bins[Math.min(bins.length - 1, Math.round((f / nyq) * bins.length))];
+    const [r, gg, b] = cmap((db + 120) / 95);
+    col.data.set([r, gg, b, 255], y * 4);
+  }
+  g.putImageData(col, W - 1, top);
+}
+
 function drawSpectrum() {
-  const canvas = P.host?.querySelector('.ps-canvas');
+  const canvas = P.host?.querySelector('.rc-canvas');
   if (!canvas || !P.on) return;
   const g = canvas.getContext('2d');
-  const w = canvas.width, h = canvas.height;
-  g.drawImage(canvas, 0, 0, w, h - 1, 0, 1, w, h - 1); // scroll down by one row
-  const row = g.createImageData(w, 1);
-  if (P.analyser && P.audio && !P.audio.paused) {
-    const bins = new Uint8Array(P.analyser.frequencyBinCount);
-    P.analyser.getByteFrequencyData(bins);
-    const nyq = (P.ctx?.sampleRate || 44100) / 2;
-    for (let x = 0; x < w; x++) {
-      // log frequency axis from 30 Hz to Nyquist
-      const f = 30 * Math.pow(nyq / 30, x / (w - 1));
-      const v = bins[Math.min(bins.length - 1, Math.round((f / nyq) * bins.length))] / 255;
-      const o = x * 4;
-      row.data[o] = Math.round(255 * Math.min(1, v * 1.4));
-      row.data[o + 1] = Math.round(165 * v * v);
-      row.data[o + 2] = Math.round(65 * v * v * v);
-      row.data[o + 3] = 255;
+  const now = performance.now();
+  const playing = P.audio && !P.audio.paused && P.anL;
+  if (playing && now - P.lastCol >= 1000 / COLS_PER_SEC) {
+    P.lastCol = now;
+    // scroll both plots one pixel left, add a new column on the right
+    for (const top of PLOT_TOP) g.drawImage(canvas, GUT + 1, top, W - GUT - 1, PLOT_H, GUT, top, W - GUT - 1, PLOT_H);
+    spectrumColumn(P.anL, PLOT_TOP[0], g);
+    spectrumColumn(P.anR, PLOT_TOP[1], g);
+    for (const m of P.marks) {
+      if (m.fresh) {
+        m.fresh = false;
+        g.fillStyle = '#9aa0aa';
+        for (const top of PLOT_TOP) g.fillRect(W - 1, top, 1, PLOT_H);
+      } else m.x -= 1;
     }
-  } else {
-    for (let o = 3; o < row.data.length; o += 4) row.data[o] = 255;
+    P.marks = P.marks.filter((m) => m.x > -200);
   }
-  g.putImageData(row, 0, 0);
-  if (P.markNext) {
-    // New track: a line and a flag with its length
-    const t = P.markNext;
-    P.markNext = null;
-    g.fillStyle = '#ecedef';
-    g.fillRect(0, 0, w, 1);
-    const label = fmtTime(t.format?.duration || P.audio?.duration || 0);
-    g.font = '9px Inter, sans-serif';
-    const tw = g.measureText(label).width + 6;
-    g.fillRect(2, 1, tw, 11);
-    g.fillStyle = '#121316';
-    g.fillText(label, 5, 10);
+  // bottom bar: elapsed time, then a flag per track start (length + number · title)
+  g.fillStyle = '#000';
+  g.fillRect(0, BAR_Y - 2, W, H - BAR_Y + 2);
+  g.font = '10px Inter, sans-serif';
+  g.textAlign = 'left';
+  g.fillStyle = '#fff';
+  g.fillText(fmtTime(P.audio?.currentTime || 0), 3, H - 5);
+  for (const m of P.marks) {
+    let x = Math.max(m.x, GUT);
+    const len = fmtTime(m.dur);
+    const lw = g.measureText(len).width + 6;
+    g.fillStyle = '#666a73';
+    g.fillRect(x, BAR_Y, lw, 14);
+    g.fillStyle = '#fff';
+    g.fillText(len, x + 3, H - 5);
+    g.fillStyle = '#c9ccd2';
+    g.fillText(m.label, x + lw + 4, H - 5);
   }
 }
 
-// ---------- mounting ----------
+// ---------- input ----------
 let loopStarted = false;
 function loop() {
-  if (P.host?.isConnected) {
-    if (P.screen !== 'spectrum') P.markNext = null; // only mark track changes while the waterfall is showing
+  if (P.host?.isConnected && P.on) {
     if (P.screen === 'spectrum') drawSpectrum();
-    else if ((P.screen === 'now' && P.track) || (P.overlay && performance.now() < P.overlayUntil + 100)) {
+    else if ((P.screen === 'now' && P.track) || P.message) {
       const now = performance.now();
-      if (!loop.last || now - loop.last > 200) { loop.last = now; draw(); }
+      if (P.message && now > P.messageUntil) P.message = null;
+      if (!loop.last || now - loop.last > 250) { loop.last = now; draw(); }
     }
   }
   requestAnimationFrame(loop);
 }
 
-function bindHold(target, key) {
-  let timer = null, repeat = null, held = false;
-  const down = () => {
-    held = false;
-    timer = setTimeout(() => {
-      held = true;
-      const repeats = (key === 'up' || key === 'down') && (P.screen === 'now' || P.screen === 'spectrum');
-      if (repeats) { press(key); repeat = setInterval(() => press(key), REPEAT_MS); } else press(key, true);
-    }, HOLD_MS);
+function holdable(key) {
+  let timer = null, rep = null, held = false;
+  return {
+    down() {
+      held = false;
+      clearTimeout(timer); clearInterval(rep);
+      timer = setTimeout(() => {
+        held = true;
+        if (repeats(key)) { press(key); rep = setInterval(() => press(key), REPEAT_MS); } else press(key, true);
+      }, HOLD_MS);
+    },
+    up() {
+      clearTimeout(timer); clearInterval(rep);
+      if (!held && timer) press(key);
+      timer = null;
+    },
+    cancel() { clearTimeout(timer); clearInterval(rep); timer = null; },
   };
-  const up = () => {
-    clearTimeout(timer); clearInterval(repeat);
-    if (!held && timer) press(key);
-    timer = null;
-  };
-  const cancel = () => { clearTimeout(timer); clearInterval(repeat); timer = null; };
-  return { down, up, cancel };
 }
 
-const KEYMAP = { ArrowUp: 'up', ArrowDown: 'down', Enter: 'play', ' ': 'play', Backspace: 'back', Escape: 'back', m: 'menu', M: 'menu', p: 'power', P: 'power' };
-const keyHolds = {};
+function arrowKey(dir) {
+  // Arrow keys follow the footer's meaning: in lists vol− is UP; in playback vol+ raises volume.
+  const volScreens = P.screen === 'now' || P.screen === 'spectrum';
+  if (dir === 'up') return volScreens ? 1 : 0;
+  return volScreens ? 0 : 1;
+}
 
+const KEYMAP = { Enter: 2, ' ': 2, m: 3, M: 3, Escape: 4, Backspace: 4, p: 'power', P: 'power', 1: 0, 2: 1, 3: 2, 4: 3, 5: 4 };
+const active = {};
+function keyOf(e) {
+  if (e.key === 'ArrowUp') return arrowKey('up');
+  if (e.key === 'ArrowDown') return arrowKey('down');
+  return KEYMAP[e.key];
+}
 function onKeyDown(e) {
   if (!P.host?.isConnected || document.querySelector('dialog[open]')) return;
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) return;
-  const key = KEYMAP[e.key];
-  if (!key) return;
+  const key = keyOf(e);
+  if (key === undefined) return;
   e.preventDefault();
-  if (e.repeat) return;
-  ensureAudioOnGesture();
-  (keyHolds[key] ||= bindHold(null, key)).down();
+  if (e.repeat || active[e.key]) return;
+  ensureAudio(); P.ctx?.resume?.();
+  active[e.key] = { key, h: holdable(key) };
+  active[e.key].h.down();
   P.host.querySelector(`[data-key="${key}"]`)?.classList.add('down');
 }
-
 function onKeyUp(e) {
-  const key = KEYMAP[e.key];
-  if (!key || !keyHolds[key]) return;
-  keyHolds[key].up();
-  P.host?.querySelector(`[data-key="${key}"]`)?.classList.remove('down');
+  const a = active[e.key];
+  if (!a) return;
+  delete active[e.key];
+  a.h.up();
+  P.host?.querySelector(`[data-key="${a.key}"]`)?.classList.remove('down');
 }
 
-function ensureAudioOnGesture() {
-  // Browsers only allow audio to start after a user gesture.
-  ensureAudio();
-  P.ctx?.resume?.();
-}
-
-/** Attach the preview to `host` (an element containing .ps-screen and [data-key] buttons). */
+/** Attach the preview to `host` (contains .rc-screen and [data-key] buttons). */
 export function mountPlayer(host, { getTracks, rootName }) {
   P.host = host;
   P.getTracks = getTracks;
   P.rootName = rootName;
-  if (P.track && !getTracks().includes(P.track)) stop(); // folder was rescanned
+  if (P.track && !getTracks().includes(P.track)) { P.audio?.pause(); P.track = null; P.queue = null; }
   host.querySelectorAll('[data-key]').forEach((btn) => {
-    const h = bindHold(btn, btn.dataset.key);
-    btn.addEventListener('pointerdown', (e) => { e.preventDefault(); ensureAudioOnGesture(); btn.setPointerCapture(e.pointerId); h.down(); });
+    const key = btn.dataset.key === 'power' ? 'power' : +btn.dataset.key;
+    const h = holdable(key);
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      ensureAudio(); P.ctx?.resume?.();
+      btn.setPointerCapture(e.pointerId);
+      h.down();
+    });
     btn.addEventListener('pointerup', h.up);
     btn.addEventListener('pointercancel', h.cancel);
     btn.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); });
-    btn.addEventListener('click', (e) => { if (e.detail === 0) { ensureAudioOnGesture(); press(btn.dataset.key); } }); // keyboard activation
+    btn.addEventListener('click', (e) => { if (e.detail === 0) { ensureAudio(); press(key); } });
   });
   if (!loopStarted) {
     loopStarted = true;
@@ -446,5 +647,5 @@ export function mountPlayer(host, { getTracks, rootName }) {
   draw();
 }
 
-/** For tests: drive the preview without real button timing. */
+export const KEY_NAMES = ['Vol −', 'Vol +', 'Play', 'Menu', 'Back'];
 export const playerDebug = { press, state: P };
