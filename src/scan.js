@@ -33,6 +33,7 @@ export async function readTrack(entry, id) {
       disc: c.disk?.no ?? null,
       year: c.year ?? null,
       genre: first(c.genre) || '',
+      compilation: !!c.compilation,
     };
     const f = md.format;
     t.format = {

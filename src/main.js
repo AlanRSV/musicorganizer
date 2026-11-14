@@ -13,6 +13,8 @@ import { coverPlan, COVER_NAME, COVER_FILE, COVER_MAX } from './covers.js';
 import { makeCovers, applyCoverPlan, prepareCover, setAlbumCover, folderImageUrl, albumHasCover } from './coverart.js';
 import { searchAlbums, downloadCover, coverUrls, rankMatches } from './coversearch.js';
 import { mountPlayer, playerDebug } from './player.js';
+import { detectNaming, findLeftovers } from './naming.js';
+import { findReleases, getRelease, matchTracks, tagChanges, patchFor, isCompilationSingle } from './tagcheck.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('tag-dialog');
@@ -29,6 +31,8 @@ const state = {
   tracks: [],
   albums: [],
   issues: [],
+  naming: [],                // album naming problems (Library health)
+  leftovers: [],             // folders with no music left
   view: 'albums',
   album: null,
   query: '',
@@ -81,6 +85,12 @@ const ICON_MUSIC = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" 
 function recompute() {
   state.albums = groupAlbums(state.tracks);
   state.issues = detectIssues(state.tracks, state.fw);
+  updateNaming();
+}
+
+function updateNaming() {
+  const plan = planMoves(state.tracks.filter(playable), state.pattern, { unsupportedDir: null, playable: state.fw.playable });
+  state.naming = detectNaming(state.albums, { plan, leftovers: state.leftovers });
 }
 
 const playable = (t) => isPlayable(t.name, state.fw);
@@ -110,6 +120,7 @@ async function scan(root) {
   if (found) setFirmware(found);
   const entries = await walk(root, (n) => renderScanning(`Found ${n} files…`, 0));
   state.coverDirs = entries.coverDirs;
+  state.leftovers = findLeftovers(entries.dirs);
   renderScanning(`Reading tags from ${entries.length} files…`, 0);
   state.tracks = await readAll(entries, (done, total) => renderScanning(`Reading tags… ${done} of ${total}`, done / total));
   state.cfg = await readTextFile(root, state.fw.cfg);
@@ -190,7 +201,7 @@ function shell(content) {
     ['playlists', 'Playlists'],
     ['preview', 'Player preview'],
     ['organize', 'Organize folders'],
-    ['health', 'Library health', state.issues.length],
+    ['health', 'Library health', state.issues.length + state.naming.length],
     ['settings', 'Player settings'],
   ];
   return `
@@ -308,6 +319,7 @@ function renderAlbumDetail() {
     <div class="tools">
       <button class="btn" data-edit-album="${esc(a.key)}">Edit album tags for all tracks</button>
       <button class="btn" data-set-cover="${esc(a.key)}">${covers.get(a.key) ? 'Change cover…' : 'Set cover…'}</button>
+      <button class="btn" data-tag-check="${esc(a.key)}">Check tags online…</button>
     </div>`;
 }
 
@@ -667,6 +679,128 @@ function openBatchCoverDialog() {
   run().catch((e) => { if (e.name !== 'AbortError') status(`Stopped: ${e.message}`); });
 }
 
+// ----- Check an album's tags against MusicBrainz -----
+function openTagCheck(album) {
+  const ctl = new AbortController();
+  const { signal } = ctl;
+  const comp = isCompilationSingle(album);
+  const fetched = new Map();   // release id -> parsed release
+  let current = null;          // { rel, changes }
+  dialog.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+      <h2 id="tag-dialog-title">Check tags · ${esc(album.title)}</h2>
+      <div class="faint" id="tc-status" style="font-size:13px">${comp ? 'Looking up where this song first came out…' : 'Searching MusicBrainz…'}</div>
+      <label id="tc-pick" hidden>Release on MusicBrainz<select class="input" id="tc-rel" style="width:100%;box-sizing:border-box"></select></label>
+      <div id="tc-body" style="display:flex;flex-direction:column;gap:12px;max-height:50vh;overflow:auto;min-width:0"></div>
+      <span class="faint" style="font-size:12px">From <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a>. The album's artist and name${comp ? ' (here: the song’s artist and title)' : ''} are sent; nothing else is. Untick anything you want to keep as it is.</span>
+      <div class="actions">
+        <button type="button" class="btn" id="tc-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="tc-save" disabled>Save tags</button>
+      </div>
+    </div>`;
+  dialog.onclose = null;
+  dialog.onpaste = null;
+  dialog.classList.add('wide');
+  const $ = (id) => dialog.querySelector(`#${id}`);
+  const status = (s) => { $('tc-status').textContent = s; };
+  const arrow = (c) => `<span class="faint">${esc(c.from === '' ? '(empty)' : c.from)}</span> → <b>${esc(c.to)}</b>`;
+
+  async function load(id) {
+    if (!fetched.has(id)) fetched.set(id, await getRelease(id, { signal }));
+    return fetched.get(id);
+  }
+
+  function show(rel) {
+    const matches = matchTracks(album.tracks, rel);
+    const changes = tagChanges(album.tracks, rel, matches);
+    current = { rel, changes };
+    const n = album.tracks.length, m = changes.tracks.length;
+    const trackRows = changes.tracks.filter((c) => c.changes.length);
+    $('tc-body').innerHTML = `
+      <div style="font-size:14px">${m} of ${n} track${n === 1 ? '' : 's'} matched to “${esc(rel.title)}” (${rel.tracks.length} tracks).
+        ${changes.unmatched.length ? `<span class="faint">Not on it, left alone: ${changes.unmatched.map((t) => esc(t.tags.title || t.name)).join(', ')}.</span>` : ''}</div>
+      ${!m ? '<div class="warn">None of the tracks match this release. Pick another one above.</div>'
+        : !changes.album.length && !trackRows.length ? '<div class="note">The tags already match this release.</div>' : ''}
+      ${m && changes.album.length ? `<div style="display:flex;flex-direction:column;gap:6px"><b>Album (all ${m} matched track${m === 1 ? '' : 's'})</b>
+        ${changes.album.map((c, i) => `<label style="flex-direction:row;align-items:center;gap:8px;font-weight:500"><input type="checkbox" class="tc-af" data-i="${i}" checked><span>${c.label}: ${arrow(c)}</span></label>`).join('')}</div>` : ''}
+      ${m && trackRows.length ? `<div style="display:flex;flex-direction:column;gap:6px"><b>Tracks</b>
+        ${trackRows.map((c) => `<label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" class="tc-tr" data-id="${c.track.id}" checked>
+          <span style="min-width:0"><span class="mono faint" style="font-size:12px;word-break:break-all">${esc(c.track.name)}</span><br>${c.changes.map((x) => `${x.label}: ${arrow(x)}`).join('<br>')}</span></label>`).join('')}</div>` : ''}`;
+    for (const el of dialog.querySelectorAll('.tc-af, .tc-tr')) el.addEventListener('change', updateSave);
+    updateSave();
+  }
+  function updateSave() {
+    $('tc-save').disabled = !dialog.querySelector('.tc-af:checked, .tc-tr:checked');
+  }
+
+  async function run() {
+    const cands = await findReleases(album, { signal });
+    if (!cands.length) return status(comp ? 'No original release found for this song on MusicBrainz.' : 'No match on MusicBrainz. Check the album name and artist, then try again.');
+    const label = (r) => `${r.title} – ${r.artist} · ${[r.year, r.country, r.format, r.trackCount ? `${r.trackCount} tracks` : '', r.type, r.status !== 'Official' ? r.status : ''].filter(Boolean).join(' · ')}`;
+    $('tc-rel').innerHTML = cands.map((r) => `<option value="${esc(r.id)}">${esc(label(r))}</option>`).join('');
+    // Try the first few and keep the one most of the tracks match (an album has many editions).
+    let best = null, bestScore = -1;
+    const tries = comp ? cands.slice(0, 1) : cands.filter((r) => !r.trackCount || r.trackCount >= album.tracks.length).slice(0, 3);
+    for (const [i, r] of (tries.length ? tries : cands.slice(0, 1)).entries()) {
+      status(`Comparing with release ${i + 1} of ${Math.max(tries.length, 1)}…`);
+      const rel = await load(r.id);
+      const score = matchTracks(album.tracks, rel).filter(Boolean).length;
+      if (score > bestScore) { best = rel; bestScore = score; }
+      if (score === album.tracks.length) break;
+    }
+    $('tc-rel').value = best.id;
+    $('tc-pick').hidden = false;
+    status(`${cands.length} release${cands.length === 1 ? '' : 's'} found; showing the closest. Pick another edition if it isn't yours.`);
+    show(best);
+  }
+
+  $('tc-rel').addEventListener('change', async () => {
+    status('Loading that release…');
+    try {
+      show(await load($('tc-rel').value));
+      status('');
+    } catch (e) {
+      if (e.name !== 'AbortError') status(`Couldn't load it: ${e.message}`);
+    }
+  });
+  $('tc-cancel').addEventListener('click', () => { ctl.abort(); dialog.close(); });
+  $('tc-save').addEventListener('click', async () => {
+    if (!current || !(await needWrite())) return;
+    const { rel, changes } = current;
+    const albumFields = [...dialog.querySelectorAll('.tc-af:checked')].map((el) => changes.album[Number(el.dataset.i)]);
+    const ticked = new Set([...dialog.querySelectorAll('.tc-tr:checked')].map((el) => el.dataset.id));
+    ctl.abort();
+    for (const el of dialog.querySelectorAll('button, input, select')) el.disabled = true;
+    let ok = 0;
+    const failed = [];
+    for (const c of changes.tracks) {
+      const patch = patchFor(c, albumFields, ticked.has(String(c.track.id)), rel);
+      if (comp && albumFields.some((f) => f.field === 'album')) patch.compilation = null;   // no longer a compilation track
+      if (!Object.keys(patch).length || !taggable(c.track)) continue;
+      status(`Saving ${c.track.name}…`);
+      try {
+        const bytes = await updateBuffer(await c.track.handle.getFile(), patch);
+        await writeFileData(c.track.handle, bytes);
+        const t = c.track;
+        Object.assign(t, await readTrack({ path: t.path, name: t.name, dir: t.dir, handle: t.handle, parent: t.parent }, t.id));
+        ok++;
+      } catch (e) {
+        failed.push({ track: c.track.path, error: e.message || String(e) });
+      }
+    }
+    dialog.close();
+    const first = album.tracks[0];
+    recompute();
+    if (state.album) state.album = state.albums.find((a) => a.tracks.includes(first))?.key ?? null;
+    render();
+    toast(`Updated tags in ${ok} file${ok === 1 ? '' : 's'}${failed.length ? `, ${failed.length} failed: ${failed[0].error}` : ''}.${ok && albumFields.length ? ' Run Organize folders to rename the folders to match.' : ''}`, 7000);
+    if (failed.length) console.error('tag check', failed);
+  });
+
+  dialog.showModal();
+  run().catch((e) => { if (e.name !== 'AbortError') status(`Search failed: ${e.message}`); });
+}
+
 // ----- Playlists -----
 function playlistMatches(pl) {
   return matchPlaylist(pl.rows, state.tracks.filter(playable));
@@ -920,12 +1054,23 @@ const KINDS = {
   'missing-tags': { label: 'Missing tags', sub: 'No title, artist, album or track #', color: 'var(--accent)' },
   duplicate: { label: 'Duplicates', sub: 'Same song stored twice', color: 'var(--info)' },
   'out-of-order': { label: 'Out of order', sub: 'File names sort differently from track numbers', color: 'var(--accent)' },
+  naming: { label: 'Naming', sub: 'Albums split, misnamed or out of place', color: 'var(--info)' },
 };
 
 function renderHealth() {
   const counts = {};
   for (const i of state.issues) counts[i.kind] = (counts[i.kind] || 0) + 1;
+  counts.naming = state.naming.length;
+  const total = state.issues.length + state.naming.length;
   const rows = state.issues.filter((i) => state.issueFilter === 'all' || i.kind === state.issueFilter);
+  const naming = state.issueFilter === 'all' || state.issueFilter === 'naming' ? state.naming : [];
+  const nameAction = (n, idx) => {
+    if (n.type === 'split' || n.type === 'edition') return `<button class="btn small" data-name-fix="${idx}">Rename album</button>`;
+    if (n.type === 'compilation') return `<button class="btn small" data-tag-check="${esc(n.album.key)}">Check tags online</button>`;
+    if (n.type === 'unorganized') return `<button class="btn small" data-view="organize">Organize…</button>`;
+    if (n.type === 'leftover') return `<button class="btn small danger" data-name-fix="${idx}">Delete folder</button>`;
+    return '';
+  };
   const action = (i, idx) => {
     if (i.kind === 'missing-tags') return `<button class="btn small" data-edit="${i.track.id}">Edit tags</button>`;
     if (i.kind === 'unplayable' && !playable(i.track)) return `<button class="btn small" data-fix="${idx}">Move aside</button>`;
@@ -935,13 +1080,13 @@ function renderHealth() {
   };
   return `
     <div class="head"><div><h1>Library health</h1>
-      <div class="sub">${state.issues.length ? `${state.issues.length} thing${state.issues.length === 1 ? '' : 's'} to look at.` : 'No problems found.'}</div></div></div>
+      <div class="sub">${total ? `${total} thing${total === 1 ? '' : 's'} to look at.` : 'No problems found.'}</div></div></div>
     <div class="stats">${Object.entries(KINDS).map(([k, v]) => `
       <button class="stat" data-issue-filter="${k}" aria-pressed="${state.issueFilter === k}">
         <div class="n" style="color:${v.color}">${counts[k] || 0}</div><div class="l">${v.label}</div><div class="s">${v.sub}</div>
       </button>`).join('')}</div>
     ${state.issueFilter !== 'all' ? `<button class="back" data-issue-filter="all">Show all issues</button>` : ''}
-    ${rows.length ? `<div class="table-wrap"><table>
+    ${rows.length || naming.length ? `<div class="table-wrap"><table>
       <thead><tr><th>File</th><th>Problem</th><th>Suggested fix</th><th></th></tr></thead>
       <tbody>${rows.map((i) => {
         const idx = state.issues.indexOf(i);
@@ -950,7 +1095,11 @@ function renderHealth() {
           <td><span class="kdot" style="background:${KINDS[i.kind].color}"></span>${esc(i.message)}</td>
           <td class="muted" style="font-size:14px">${esc(i.fix)}</td>
           <td>${action(i, idx)}</td></tr>`;
-      }).join('')}</tbody></table></div>` : ''}
+      }).join('')}${naming.map((n) => `<tr>
+          <td class="path">${esc(n.path)}</td>
+          <td><span class="kdot" style="background:${KINDS.naming.color}"></span>${esc(n.message)}</td>
+          <td class="muted" style="font-size:14px">${esc(n.fix)}</td>
+          <td>${nameAction(n, state.naming.indexOf(n))}</td></tr>`).join('')}</tbody></table></div>` : ''}
     <p class="faint" style="margin:0;font-size:13px">${state.fw.id === 'rechord'
       ? 'ReChord plays FLAC, WAV, AIFF, MP3, AAC/ALAC (M4A), Ogg Vorbis, Opus, WavPack, APE, WMA and DSD (DSF/DFF).'
       : 'RECHO plays FLAC, WAV (8–192 kHz, up to 24-bit) and MP3. AAC, ALAC, APE and Opus need converting on your PC.'}</p>`;
@@ -987,6 +1136,7 @@ function afterRender() {
     p.addEventListener('change', () => {
       state.pattern = p.value.trim() || PRESETS[0].pattern;
       localStorage.setItem('echo.pattern', state.pattern);
+      updateNaming();
       render();
     });
   }
@@ -1047,7 +1197,7 @@ app.addEventListener('click', async (e) => {
   if (d.issueFilter) { state.issueFilter = state.issueFilter === d.issueFilter ? 'all' : d.issueFilter; return render(); }
   if (d.album) { state.album = d.album; render(); return window.scrollTo(0, 0); }
   if (d.action === 'back') { state.album = null; return render(); }
-  if (d.preset) { state.pattern = d.preset; localStorage.setItem('echo.pattern', state.pattern); return render(); }
+  if (d.preset) { state.pattern = d.preset; localStorage.setItem('echo.pattern', state.pattern); updateNaming(); return render(); }
   if (d.edit) return openTagEditor([state.tracks.find((t) => t.id === Number(d.edit))]);
   if (d.editAlbum) {
     const a = state.albums.find((x) => x.key === d.editAlbum);
@@ -1058,6 +1208,11 @@ app.addEventListener('click', async (e) => {
     return a && openCoverDialog(a);
   }
   if (d.action === 'find-covers') return openBatchCoverDialog();
+  if (d.tagCheck) {
+    const a = state.albums.find((x) => x.key === d.tagCheck);
+    return a && openTagCheck(a);
+  }
+  if (d.nameFix) return fixNaming(state.naming[Number(d.nameFix)]);
   if (d.fix) return fixIssue(state.issues[Number(d.fix)]);
   if (d.action === 'export-plan') return exportPlan();
   if (d.action === 'apply') return applyOrganize(el);
@@ -1182,6 +1337,44 @@ async function fixIssue(issue) {
     return toast(`Couldn't fix: ${e.message}`);
   }
   await scan(state.root);
+}
+
+async function fixNaming(n) {
+  if (!n) return;
+  if (n.type === 'split' || n.type === 'edition') {
+    const tracks = n.album.tracks.filter(taggable);
+    if (!tracks.length) return toast('These files’ tags can’t be written here.');
+    if (!confirm(`Rename the album “${n.album.title}” to “${n.target}” in ${tracks.length} file${tracks.length === 1 ? '' : 's'}?`)) return;
+    if (!(await needWrite())) return;
+    let ok = 0, failed = 0;
+    for (const t of tracks) {
+      try {
+        await writeFileData(t.handle, await updateBuffer(await t.handle.getFile(), { album: n.target }));
+        Object.assign(t, await readTrack({ path: t.path, name: t.name, dir: t.dir, handle: t.handle, parent: t.parent }, t.id));
+        ok++;
+      } catch (e) {
+        failed++;
+        console.error(t.path, e);
+      }
+    }
+    recompute();
+    render();
+    return toast(`Renamed in ${ok} file${ok === 1 ? '' : 's'}${failed ? `, ${failed} failed (see console)` : ''}. Run Organize folders to move them into one folder.`, 7000);
+  }
+  if (n.type === 'leftover') {
+    const list = n.files.slice(0, 8).join('\n') + (n.files.length > 8 ? `\n…and ${n.files.length - 8} more` : '');
+    if (!confirm(`Delete the folder “${n.path}” and the ${n.files.length} file${n.files.length === 1 ? '' : 's'} in it? This can’t be undone.\n\n${list}`)) return;
+    if (!(await needWrite())) return;
+    try {
+      const slash = n.path.lastIndexOf('/');
+      const parent = await getDir(state.root, slash >= 0 ? n.path.slice(0, slash) : '');
+      await parent.removeEntry(n.path.slice(slash + 1), { recursive: true });
+      toast(`Deleted ${n.path}`);
+    } catch (e) {
+      return toast(`Couldn't delete it: ${e.message}`);
+    }
+    await scan(state.root);
+  }
 }
 
 async function saveCfg() {

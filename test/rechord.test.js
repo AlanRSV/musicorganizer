@@ -1,10 +1,12 @@
 // ReChord support: firmware profiles, ReChord-style playlists, path rewriting, cover56.rgb.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FIRMWARES, firmwareOf, planMoves, detectIssues, isAudio } from '../src/rules.js';
+import { FIRMWARES, firmwareOf, planMoves, detectIssues, isAudio, groupAlbums } from '../src/rules.js';
 import { playlistFileName, buildPlaylist, playlistFor, buildM3u, rewriteM3u, RECHORD_LISTS } from '../src/playlists.js';
 import { packRgb565, squareCrop, coverPlan, fitWithin, COVER_BYTES, COVER_FILE, IMAGE_NAMES } from '../src/covers.js';
 import { luceneEscape, cleanAlbum, searchQuery, parseGroups, coverUrls, normName, rankMatches } from '../src/coversearch.js';
+import { detectNaming, findLeftovers } from '../src/naming.js';
+import { parseReleases, parseRecordingReleases, parseRelease, matchTracks, tagChanges, patchFor, normTitle, isCompilationSingle } from '../src/tagcheck.js';
 
 let id = 0;
 const T = (path, tags = {}, format = {}) => {
@@ -234,4 +236,99 @@ test('coverPlan: a folder that only receives another album never keeps the old c
   const tr = [T('x/1.flac'), T('z/2.flac')];
   const plan = [{ from: 'x/1.flac', to: 'y/1.flac' }, { from: 'z/2.flac', to: 'x/2.flac' }];
   assert.deepEqual(coverPlan(plan, tr, new Set(['x'])), { follow: [{ from: 'x', to: 'y' }], remove: [], fill: ['x'] });
+});
+
+// ---- naming checks ----
+const mk = (path, tags, duration = null) => ({ id: path, path, name: path.split('/').pop(), dir: path.split('/').slice(0, -1).join('/'), tags: { title: '', artist: '', albumartist: '', album: '', track: null, disc: null, year: null, ...tags }, format: { duration } });
+
+test('detectNaming: one album under two names, the bigger one is kept', () => {
+  const albums = groupAlbums([
+    mk('Laufey/A/1.flac', { artist: 'Laufey', album: 'Everything I Know About Love' }),
+    mk('Laufey/A/2.flac', { artist: 'Laufey', album: 'Everything I Know About Love' }),
+    mk('Laufey/B/1.flac', { artist: 'Laufey', album: 'Everything I Know About Love (Deluxe Edition)' }),
+  ]);
+  const n = detectNaming(albums);
+  assert.deepEqual(n.map((x) => [x.type, x.album.title, x.target]), [['split', 'Everything I Know About Love (Deluxe Edition)', 'Everything I Know About Love']]);
+});
+
+test('detectNaming: edition notes, compilation singles, unorganized albums, leftovers', () => {
+  const t1 = mk('Beatles/x/1.flac', { artist: 'The Beatles', album: "A Hard Day's Night (Remastered)" });
+  const t2 = mk('VA/Now/14.flac', { artist: 'The Walters', albumartist: 'Various Artists', album: 'Now 83', title: 'I Love You So' });
+  const t3 = mk('Immunity/01.flac', { artist: 'Clairo', album: 'Immunity' });
+  const plan = [{ track: t3, from: 'Immunity/01.flac', to: 'Clairo/Immunity/01 - Alewife.flac' }, { track: t1, from: 'Beatles/x/1.flac', to: 'Beatles/x/01 - A.flac' }];
+  const n = detectNaming(groupAlbums([t1, t2, t3]), { plan, leftovers: [{ dir: 'Grace', files: ['album.nfo'] }] });
+  const by = Object.fromEntries(n.map((x) => [x.type, x]));
+  assert.equal(by.edition.target, "A Hard Day's Night");
+  assert.match(by.compilation.message, /“I Love You So” tagged with the compilation “Now 83”/);
+  assert.equal(n.filter((x) => x.type === 'unorganized').length, 1);   // a rename in place isn't "unorganized"
+  assert.equal(by.unorganized.album.title, 'Immunity');
+  assert.equal(by.leftover.path, 'Grace');
+});
+
+test('findLeftovers: folders with files but no music, top-most only; playlists, RECHORD and _ folders skipped', () => {
+  const d = (audio, files = []) => ({ audio, files });
+  const dirs = new Map([
+    ['', d(0, ['RECHORD.CFG'])], ['Grace', d(0, ['album.nfo'])], ['Old', d(0)], ['Old/Scans', d(0, ['a.jpg', 'b.jpg'])],
+    ['Clairo', d(0)], ['Clairo/Charm', d(10, ['cover.jpg'])], ['RECHORD', d(0, ['FAVORITE.M3U'])], ['_Unsupported', d(0, ['x.txt'])],
+    ['Lists', d(0, ['road.m3u'])], ['Empty', d(0)],
+  ]);
+  assert.deepEqual(findLeftovers(dirs), [{ dir: 'Grace', files: ['album.nfo'] }, { dir: 'Old', files: ['Scans/a.jpg', 'Scans/b.jpg'] }]);
+});
+
+// ---- tag check (MusicBrainz) ----
+const REL = { id: 'r1', title: 'channel ORANGE', date: '2012-07-10', 'artist-credit': [{ name: 'Frank Ocean' }],
+  'release-group': { 'primary-type': 'Album' },
+  media: [{ position: 1, format: 'Digital Media', 'track-count': 3, tracks: [
+    { position: 1, number: '1', title: 'Start', length: 45000 },
+    { position: 2, number: '2', title: 'Thinkin Bout You', length: 200000 },
+    { position: 3, number: '3', title: 'Super Rich Kids', length: 305000, 'artist-credit': [{ name: 'Frank Ocean', joinphrase: ' feat. ' }, { name: 'Earl Sweatshirt' }] },
+  ] }] };
+
+test('parseRelease: tracklist with numbers, totals, per-track artists', () => {
+  const r = parseRelease(REL);
+  assert.equal(r.title, 'channel ORANGE');
+  assert.equal(r.year, '2012');
+  assert.equal(r.discs, 1);
+  assert.deepEqual(r.tracks[2], { disc: 1, no: 3, of: 3, title: 'Super Rich Kids', artist: 'Frank Ocean feat. Earl Sweatshirt', length: 305000 });
+  assert.equal(r.tracks[0].artist, 'Frank Ocean');
+});
+
+test('matchTracks + tagChanges: by title (feat. ignored), then number; only differences listed', () => {
+  const rel = parseRelease(REL);
+  const local = [
+    mk('a/02.flac', { title: 'Thinkin Bout You', artist: 'Frank Ocean', album: 'Channel Orange', track: 2, year: 2012 }, 200.4),
+    mk('a/07.flac', { title: 'Super Rich Kids (Feat. Earl Sweatshirt)', artist: 'Frank Ocean', album: 'Channel Orange', track: 7, year: 2012 }, 305),
+    mk('a/99.flac', { title: 'Bonus', artist: 'Frank Ocean', album: 'Channel Orange', track: 9 }, 100),
+  ];
+  const m = matchTracks(local, rel);
+  assert.deepEqual(m.map((x) => x?.no ?? null), [2, 3, null]);
+  const c = tagChanges(local, rel, m);
+  assert.deepEqual(c.album.map((f) => [f.field, f.from, f.to]), [['album', 'Channel Orange', 'channel ORANGE']]);
+  assert.deepEqual(c.tracks[0].changes, []);
+  assert.deepEqual(c.tracks[1].changes.map((x) => [x.field, x.to]), [['title', 'Super Rich Kids'], ['artist', 'Frank Ocean feat. Earl Sweatshirt'], ['track', 3]]);
+  assert.equal(c.unmatched[0].tags.title, 'Bonus');
+  assert.deepEqual(patchFor(c.tracks[1], c.album, true, rel), { album: 'channel ORANGE', title: 'Super Rich Kids', artist: 'Frank Ocean feat. Earl Sweatshirt', track: { no: 3, of: 3 } });
+  assert.deepEqual(patchFor(c.tracks[1], c.album, false, rel), { album: 'channel ORANGE' });
+  assert.equal(normTitle('Pink Matter (feat. André 3000)'), 'pink matter');
+});
+
+test('parseRecordingReleases: compilations and Various Artists dropped, the oldest official release first', () => {
+  const rg = (t, s = []) => ({ 'primary-type': t, 'secondary-types': s });
+  const json = { recordings: [{ score: 100, 'artist-credit': [{ name: 'The Walters' }], releases: [
+    { id: 'now', title: 'Now 83', status: 'Official', date: '2012-11-19', 'artist-credit': [{ name: 'Various Artists' }], 'release-group': rg('Album', ['Compilation']) },
+    { id: 'ep', title: 'Young Professionals', status: 'Official', date: '2015-01-01', 'release-group': rg('EP') },
+    { id: 'single', title: 'I Love You So', status: 'Official', date: '2014-06-01', 'release-group': rg('Single') },
+    { id: 'boot', title: 'Live', status: 'Bootleg', date: '2013', 'release-group': rg('Album') },
+  ] }] };
+  const r = parseRecordingReleases(json);
+  assert.deepEqual(r.map((x) => x.id), ['single', 'ep', 'boot']);
+  assert.equal(r[0].artist, 'The Walters');
+  assert.deepEqual(parseReleases({ releases: [{ id: 'x', score: 90, title: 'T', 'track-count': 12, media: [{ format: 'CD' }] }, { id: 'y', score: 20 }] }).map((x) => [x.id, x.trackCount, x.format]), [['x', 12, 'CD']]);
+});
+
+test('isCompilationSingle: Various Artists with up to 3 songs', () => {
+  const A = (artist, n) => ({ artist, tracks: Array.from({ length: n }, () => ({ tags: {} })) });
+  assert.equal(isCompilationSingle(A('Various Artists', 1)), true);
+  assert.equal(isCompilationSingle(A('Various Artists', 12)), false);
+  assert.equal(isCompilationSingle(A('Clairo', 1)), false);
 });

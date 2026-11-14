@@ -24,13 +24,13 @@ export function cleanAlbum(s) {
  * The search for an album: exact phrases first (`loose` = false), else each word on its own.
  * Artist "Various Artists" or empty searches the album title alone.
  */
-export function searchQuery(artist, album, loose = false) {
-  const al = cleanAlbum(album);
-  const ar = /^various( artists)?$/i.test(String(artist ?? '').trim()) ? '' : String(artist ?? '').trim();
-  const phrase = (field, v) => `${field}:"${luceneEscape(v)}"`;
-  const words = (field, v) => `${field}:(${v.split(/\s+/).filter(Boolean).map(luceneEscape).join(' ')})`;
+export function searchQuery(artist, album, loose = false, field = 'releasegroup') {
+  const al = field === 'recording' ? String(album ?? '').trim() : cleanAlbum(album);
+  const ar = /^various( artists)?$|^unknown artist$/i.test(String(artist ?? '').trim()) ? '' : String(artist ?? '').trim();
+  const phrase = (f, v) => `${f}:"${luceneEscape(v)}"`;
+  const words = (f, v) => `${f}:(${v.split(/\s+/).filter(Boolean).map(luceneEscape).join(' ')})`;
   const f = loose ? words : phrase;
-  return [al && f('releasegroup', al), ar && f('artist', ar)].filter(Boolean).join(' AND ');
+  return [al && f(field, al), ar && f('artist', ar)].filter(Boolean).join(' AND ');
 }
 
 /** MusicBrainz's answer as [{ id, title, artist, type, year, score }], best first, weak matches dropped. */
@@ -88,12 +88,15 @@ const wait = (ms, signal) => new Promise((resolve, reject) => {
   signal?.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
 });
 
-async function mbGet(query, signal) {
+const mbGet = (query, signal) => mbFetch(`${MB}?fmt=json&limit=12&query=${encodeURIComponent(query)}`, signal);
+
+/** A MusicBrainz web service URL as JSON, spaced out to MusicBrainz's rate limit and retried when busy. */
+export async function mbFetch(url, signal) {
   for (let attempt = 0; ; attempt++) {
     const gap = 1250 - (Date.now() - last);
     if (gap > 0) await wait(gap, signal);
     last = Date.now();
-    const r = await fetch(`${MB}?fmt=json&limit=12&query=${encodeURIComponent(query)}`, { signal, headers: { Accept: 'application/json' } });
+    const r = await fetch(url, { signal, headers: { Accept: 'application/json' } });
     if (r.ok) return r.json();
     // Busy: back off longer each time (a batch search runs many in a row).
     if (r.status === 503 && attempt < 5) { await wait(2000 * (attempt + 1), signal); continue; }

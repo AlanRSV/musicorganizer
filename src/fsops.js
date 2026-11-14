@@ -7,12 +7,16 @@ const SKIP_DIRS = new Set(['System Volume Information', '$RECYCLE.BIN', '.Trashe
 
 /**
  * Recursively list audio files: [{ path, name, dir, handle, parent }]. The array also carries
- * `coverDirs`: the folders holding a ReChord cover56.rgb.
+ * `coverDirs`: the folders holding a ReChord cover56.rgb, and `dirs`: every folder walked, as
+ * dir -> { audio: audio files in it, files: names of its other files }.
  */
 export async function walk(root, onProgress) {
   const out = [];
   out.coverDirs = new Set();
+  out.dirs = new Map();
   async function rec(dirHandle, prefix) {
+    const here = { audio: 0, files: [] };
+    out.dirs.set(prefix, here);
     for await (const [name, handle] of dirHandle.entries()) {
       if (name.startsWith('.') || name.startsWith('._')) continue;
       if (handle.kind === 'directory') {
@@ -20,9 +24,11 @@ export async function walk(root, onProgress) {
         await rec(handle, prefix ? `${prefix}/${name}` : name);
       } else if (isAudio(name)) {
         out.push({ path: prefix ? `${prefix}/${name}` : name, name, dir: prefix, handle, parent: dirHandle });
+        here.audio++;
         if (onProgress && out.length % 25 === 0) onProgress(out.length);
-      } else if (name.toLowerCase() === COVER_NAME) {
-        out.coverDirs.add(prefix);
+      } else {
+        here.files.push(name);
+        if (name.toLowerCase() === COVER_NAME) out.coverDirs.add(prefix);
       }
     }
   }
