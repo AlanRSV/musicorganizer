@@ -8,6 +8,7 @@ import { luceneEscape, cleanAlbum, searchQuery, parseGroups, coverUrls, normName
 import { detectNaming, findLeftovers } from '../src/naming.js';
 import { parseReleases, parseRecordingReleases, parseRelease, matchTracks, tagChanges, patchFor, normTitle, isCompilationSingle } from '../src/tagcheck.js';
 import { lyricsQuery, lyricsOf, pickResult, previewLines } from '../src/lyrics.js';
+import { missingFrom, wantedItem, wantedCsv, searchArtist, matchDownloads, targetPath, tagPatch } from '../src/missing.js';
 
 let id = 0;
 const T = (path, tags = {}, format = {}) => {
@@ -366,4 +367,43 @@ test('pickResult: same song and artist, length within 3 s, synced first then clo
   assert.equal(pickResult([results[1]], t).id, 2);
   assert.equal(pickResult([results[0], results[3]], t), null);
   assert.deepEqual(previewLines('[00:01.00] One\n[00:02.00]\n[00:03.10][00:09.00] Two\nThree\nFour\nFive'), ['One', 'Two', 'Three', 'Four']);
+});
+
+// ---- missing songs ----
+const ALB = { id: 'r9', title: 'Immunity', artist: 'Clairo', year: '2019', discs: 1, tracks: [
+  { disc: 1, no: 1, of: 3, title: 'Alewife', artist: 'Clairo', length: 213000 },
+  { disc: 1, no: 2, of: 3, title: 'Impossible', artist: 'Clairo', length: 200000 },
+  { disc: 1, no: 3, of: 3, title: 'Closer to You', artist: 'Clairo', length: 160000 },
+] };
+
+test('missingFrom + wantedItem + wantedCsv: songs the album lacks, as the plugin\'s CSV', () => {
+  const tracks = [mk('Clairo/Immunity/01 Alewife.flac', { title: 'Alewife', artist: 'Clairo', album: 'Immunity', track: 1, year: 2019 }, 213)];
+  const album = groupAlbums(tracks)[0];
+  const miss = missingFrom(album.tracks, ALB);
+  assert.deepEqual(miss.map((m) => m.title), ['Impossible', 'Closer to You']);
+  const it = wantedItem(album, ALB, miss[0]);
+  assert.equal(it.dir, 'Clairo/Immunity');
+  assert.deepEqual(it.tags, { album: 'Immunity', albumartist: 'Clairo', year: 2019 });
+  assert.equal(wantedCsv([it]), '"Track Name","Artist Name(s)","Album Name","Duration (ms)"\r\n"Impossible","Clairo","Immunity","200000"\r\n');
+  // a Various Artists album searches with the song's own artist
+  assert.equal(searchArtist({ tags: { albumartist: 'Various Artists' }, song: { artist: 'The Walters' } }), 'The Walters');
+});
+
+test('matchDownloads: by title (tag or file name), artist in tags or path, length; FLAC first, each file once', () => {
+  const album = groupAlbums([mk('Clairo/Immunity/01.flac', { title: 'Alewife', artist: 'Clairo', album: 'Immunity', track: 1 }, 213)])[0];
+  const items = missingFrom(album.tracks, ALB).map((rt) => wantedItem(album, ALB, rt));
+  const f = (path, tags, duration) => mk(path, tags, duration);
+  const files = [
+    f('Missing songs/Clairo - Impossible.mp3', {}, 200),                                  // name only, artist in name
+    f('Missing songs/Clairo/Immunity/02 Impossible.flac', { title: 'Impossible', artist: 'Clairo' }, 201),
+    f('Missing songs/03 Closer to You (Live).flac', { title: 'Closer to You (Live)', artist: 'Clairo' }, 160),   // other version
+    f('Missing songs/x/Closer to You.flac', { title: 'Closer to You', artist: 'Someone' }, 160),                // other artist
+    f('Missing songs/Clairo/03 - Closer to You.ogg', { title: 'Closer to You', artist: 'Clairo' }, 160),       // not playable here
+  ];
+  const playable = (n) => /\.(flac|mp3|wav)$/i.test(n);
+  const m = matchDownloads(files, items, playable);
+  assert.deepEqual(m.map((x) => [x.item.song.title, x.file.path]), [['Impossible', 'Missing songs/Clairo/Immunity/02 Impossible.flac']]);
+  assert.equal(matchDownloads([files[0]], items, playable)[0].file, files[0]);
+  assert.equal(targetPath(items[0], '02 Impossible.flac', '{albumartist}/{album}/{track:02} - {title}'), 'Clairo/Immunity/02 - Impossible.flac');
+  assert.deepEqual(tagPatch(items[0]), { title: 'Impossible', artist: 'Clairo', album: 'Immunity', albumartist: 'Clairo', track: { no: 2, of: 3 }, date: '2019' });   // year from the release
 });

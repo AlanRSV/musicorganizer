@@ -53,6 +53,14 @@ At the defaults, a 100-song playlist takes about 25 minutes to search. The downl
 
 ## Echo Library workflow
 
+**Albums with missing songs:**
+
+1. Set a **watch folder** in the plugin settings.
+2. In Echo Library, click **Missing songs** (Albums page, or an album's page), tick the songs you want and click **Send to Nicotine+**. The first time, pick the same watch folder. The plugin picks the list up within 30 seconds while Nicotine+ runs, or when it next starts.
+3. When the downloads finish, click **Add downloads** in Echo Library and pick Nicotine+'s download folder (the first time). It copies each song into its album, tagged and named like the rest.
+
+**A Spotify playlist:**
+
 1. On the Playlists page, import the Spotify CSV and click **Missing songs (CSV)**.
 2. Run `/playlist-import` on that file, or drop it in the watch folder.
 3. When the downloads finish, move them into your music folder, then use **Rescan** and **Organize folders** in Echo Library.

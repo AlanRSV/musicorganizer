@@ -15,7 +15,9 @@ import { searchAlbums, downloadCover, coverUrls, rankMatches } from './coversear
 import { mountPlayer, playerDebug } from './player.js';
 import { detectNaming, findLeftovers } from './naming.js';
 import { findLyrics, previewLines } from './lyrics.js';
-import { findReleases, getRelease, matchTracks, tagChanges, patchFor, isCompilationSingle } from './tagcheck.js';
+import { findReleases, getRelease, matchTracks, tagChanges, patchFor, isCompilationSingle, normTitle } from './tagcheck.js';
+import { missingFrom, wantedItem, wantedCsv, matchDownloads, targetPath, tagPatch, bestRelease } from './missing.js';
+import { folderFor } from './handles.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('tag-dialog');
@@ -277,6 +279,8 @@ function renderAlbums() {
         </label>
         <button class="btn" data-action="find-covers">Find missing covers</button>
         <button class="btn" data-action="find-lyrics">Find lyrics</button>
+        <button class="btn" data-action="find-missing">Missing songs</button>
+        ${loadWanted().length ? `<button class="btn" data-action="add-downloads">Add downloads (${loadWanted().length})</button>` : ''}
       </div>
     </div>
     <div class="chips">${chip('all', 'All')}${chip('flac', 'FLAC')}${chip('mp3', 'MP3')}${chip('hires', 'Hi-res')}${chip('issues', 'Needs attention')}</div>
@@ -323,6 +327,7 @@ function renderAlbumDetail() {
       <button class="btn" data-set-cover="${esc(a.key)}">${covers.get(a.key) ? 'Change cover…' : 'Set cover…'}</button>
       <button class="btn" data-tag-check="${esc(a.key)}">Check tags online…</button>
       <button class="btn" data-lyrics-album="${esc(a.key)}">Find lyrics…</button>
+      <button class="btn" data-missing-album="${esc(a.key)}">Find missing songs…</button>
     </div>`;
 }
 
@@ -680,6 +685,261 @@ function openBatchCoverDialog() {
 
   dialog.showModal();
   run().catch((e) => { if (e.name !== 'AbortError') status(`Stopped: ${e.message}`); });
+}
+
+// ----- Missing songs: find them, send them to Nicotine+, add the downloads -----
+// Songs sent to Nicotine+ and not added yet, kept until their files come back.
+function loadWanted() {
+  try { return JSON.parse(localStorage.getItem('echo.wanted') || '[]'); } catch { return []; }
+}
+function saveWanted(list) {
+  try { localStorage.setItem('echo.wanted', JSON.stringify(list)); } catch { toast('Couldn’t save the list of wanted songs in this browser.'); }
+}
+function addWanted(items) {
+  const list = loadWanted();
+  const ids = new Set(list.map((x) => x.id));
+  saveWanted([...list, ...items.filter((x) => !ids.has(x.id))]);
+}
+/** Wanted songs not in the library yet (one added by hand since counts as done). */
+function stillWanted() {
+  return loadWanted().filter((it) => {
+    const album = state.albums.find((a) => a.key === it.albumKey);
+    return !album || !album.tracks.some((t) => normTitle(t.tags.title) === normTitle(it.song.title));
+  });
+}
+const mmss = (ms) => (ms ? `${Math.floor(ms / 60000)}:${String(Math.round((ms % 60000) / 1000)).padStart(2, '0')}` : '');
+
+function openMissingDialog(albums, scope) {
+  const ctl = new AbortController();
+  const { signal } = ctl;
+  const batch = albums.length > 1;
+  const groups = [];   // { album, rel, items, el }
+  let phase = 'ready';
+  dialog.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+      <h2 id="tag-dialog-title">Missing songs · ${esc(scope)}</h2>
+      <div class="faint" id="ms-status" style="font-size:13px">Compares ${batch ? `${albums.length} albums` : 'the album'} with ${batch ? 'their tracklists' : 'its tracklist'} on MusicBrainz${batch ? ` (about ${Math.max(1, Math.round((albums.length * 4) / 60))} min)` : ''}.</div>
+      ${batch ? `<label id="ms-options" style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" id="ms-skip" checked>
+        <span>Skip albums where you have only 1 or 2 songs<br><span class="faint" style="font-size:13px">Usually singles you wanted on their own, not whole albums.</span></span></label>` : ''}
+      <div class="progress" id="ms-progress" hidden><div style="width:0%"></div></div>
+      <div id="ms-list" style="display:flex;flex-direction:column;gap:12px;max-height:50vh;overflow:auto;min-width:0"></div>
+      <span class="faint" style="font-size:12px">Tracklists from <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a>; each album's artist and name are sent. The edition most of your tracks match is used; for a tie, the one with fewer songs, so bonus tracks don't count as missing.</span>
+      <div class="actions" style="flex-wrap:wrap">
+        <button type="button" class="btn" id="ms-cancel">Cancel</button>
+        <button type="button" class="btn" id="ms-csv" hidden>Download CSV</button>
+        <button type="button" class="btn primary" id="ms-go">Search</button>
+      </div>
+    </div>`;
+  dialog.onclose = null;
+  dialog.onpaste = null;
+  dialog.classList.add('wide');
+  const $ = (id) => dialog.querySelector(`#${id}`);
+  const status = (s) => { $('ms-status').textContent = s; };
+  const progress = (f) => { $('ms-progress').firstElementChild.style.width = `${Math.round(f * 100)}%`; };
+  const ticked = () => groups.flatMap((g) => g.items.filter((_, i) => g.el.querySelector(`.ms-use[data-i="${i}"]`)?.checked));
+  const setGo = () => {
+    if (phase === 'ready') return;
+    const n = ticked().length;
+    $('ms-go').textContent = n ? `Send ${n} song${n === 1 ? '' : 's'} to Nicotine+` : 'Send to Nicotine+';
+    $('ms-go').disabled = phase !== 'found' || !n;
+    $('ms-csv').disabled = phase !== 'found' || !n;
+  };
+
+  function addGroup(album, rel, missing) {
+    const items = missing.map((rt) => wantedItem(album, rel, rt));
+    const el = document.createElement('div');
+    el.style.cssText = 'display:flex;flex-direction:column;gap:4px;min-width:0';
+    const have = rel.tracks.length - missing.length;
+    el.innerHTML = `
+      <div style="min-width:0"><b>${esc(album.title)}</b> <span class="faint">· ${esc(album.artist)} · have ${have} of ${rel.tracks.length}</span></div>
+      <div class="faint" style="font-size:12px">${esc(rel.title)}${rel.year ? ` (${esc(rel.year)})` : ''}${rel.format ? ` · ${esc(rel.format)}` : ''}${rel.country ? ` · ${esc(rel.country)}` : ''}</div>
+      ${items.map((it, i) => `<label style="flex-direction:row;align-items:center;gap:8px;font-weight:500;font-size:14px"><input type="checkbox" class="ms-use" data-i="${i}" checked>
+        <span style="min-width:0"><span class="mono faint">${rel.discs > 1 ? `${it.song.disc}-` : ''}${String(it.song.no).padStart(2, '0')}</span> ${esc(it.song.title)}${it.song.artist !== rel.artist ? ` <span class="faint">· ${esc(it.song.artist)}</span>` : ''} <span class="faint mono">${mmss(it.song.length)}</span></span></label>`).join('')}`;
+    for (const box of el.querySelectorAll('.ms-use')) box.addEventListener('change', setGo);
+    $('ms-list').appendChild(el);
+    groups.push({ album, rel, items, el });
+  }
+
+  async function search() {
+    phase = 'searching';
+    const skip = batch && $('ms-skip').checked;
+    const list = albums.filter((a) => !isCompilationSingle(a) && !(skip && a.tracks.length <= 2));
+    if ($('ms-options')) $('ms-options').hidden = true;
+    $('ms-progress').hidden = false;
+    $('ms-csv').hidden = false;
+    setGo();
+    let complete = 0;
+    const unchecked = [];
+    for (let i = 0; i < list.length; i++) {
+      if (signal.aborted) return;
+      const a = list[i];
+      status(`Checking ${i + 1} of ${list.length}: ${a.title}`);
+      progress(i / list.length);
+      try {
+        const rel = await bestRelease(a, { signal });
+        if (!rel) { unchecked.push(a); continue; }
+        const missing = missingFrom(a.tracks, rel);
+        if (missing.length) addGroup(a, rel, missing);
+        else complete++;
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+        unchecked.push(a);
+      }
+    }
+    progress(1);
+    phase = 'found';
+    const n = groups.reduce((s, g) => s + g.items.length, 0);
+    status(groups.length
+      ? `${groups.length} album${groups.length === 1 ? '' : 's'} missing ${n} song${n === 1 ? '' : 's'}; ${complete} complete.${unchecked.length ? ` ${unchecked.length} couldn't be checked.` : ''} Untick songs you don't want.`
+      : `${complete ? 'Nothing missing' : 'Nothing found to compare with'}.${unchecked.length ? ` ${unchecked.length} album${unchecked.length === 1 ? '' : 's'} couldn't be checked (not found on MusicBrainz).` : ''}`);
+    if (unchecked.length) {
+      $('ms-list').insertAdjacentHTML('beforeend', `<details class="faint" style="font-size:13px"><summary>Couldn't check ${unchecked.length}</summary>${unchecked.map((a) => esc(`${a.title} · ${a.artist}`)).join('<br>')}<br>Try Check tags online on their pages first.</details>`);
+    }
+    if (!groups.length) { $('ms-go').hidden = true; $('ms-csv').hidden = true; $('ms-cancel').textContent = 'Close'; }
+    setGo();
+  }
+
+  const fileName = () => {
+    const d = new Date(), p = (n) => String(n).padStart(2, '0');
+    return `Missing songs ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}${p(d.getMinutes())}.csv`;
+  };
+  async function send() {
+    const items = ticked();
+    let dir;
+    try {
+      dir = await folderFor('nicotine-watch', { mode: 'readwrite' });
+    } catch (e) {
+      return status(`Couldn't open that folder: ${e.message}`);
+    }
+    if (!dir) return status('Pick the Playlist Import plugin’s watch folder to send the list (Nicotine+ → Preferences → Plugins → Playlist Import → Settings).');
+    const name = fileName();
+    try {
+      await writeFileData(await dir.getFileHandle(name, { create: true }), wantedCsv(items));
+    } catch (e) {
+      return status(`Couldn't save the list there: ${e.message}`);
+    }
+    addWanted(items);
+    dialog.close();
+    render();
+    toast(`Sent ${items.length} song${items.length === 1 ? '' : 's'} to Nicotine+ as “${name}” in ${dir.name}. When they've downloaded, use Add downloads.`, 9000);
+  }
+
+  $('ms-cancel').addEventListener('click', () => { ctl.abort(); dialog.close(); });
+  $('ms-csv').addEventListener('click', () => {
+    const items = ticked();
+    downloadText(fileName(), wantedCsv(items), 'text/csv');
+    addWanted(items);
+    render();
+  });
+  $('ms-go').addEventListener('click', () => {
+    if (phase === 'ready') search().catch((e) => { if (e.name !== 'AbortError') status(`Stopped: ${e.message}`); });
+    else if (phase === 'found') send();
+  });
+  dialog.showModal();
+}
+
+function openAddDownloads() {
+  const pending = stillWanted();
+  saveWanted(pending);
+  let found = [];   // [{ item, file, target }]
+  dialog.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+      <h2 id="tag-dialog-title">Add downloaded songs</h2>
+      <div class="faint" id="ad-status" style="font-size:13px">${pending.length
+        ? `${pending.length} song${pending.length === 1 ? '' : 's'} sent to Nicotine+ ${pending.length === 1 ? 'is' : 'are'} still missing from the library. Echo Library looks for them in Nicotine+'s download folder and copies them into their albums, tagged and named like the rest. Nothing in the download folder is changed.`
+        : 'No songs are waiting. Use Missing songs to find and send some.'}</div>
+      <div class="progress" id="ad-progress" hidden><div style="width:0%"></div></div>
+      <div id="ad-list" style="display:flex;flex-direction:column;gap:8px;max-height:50vh;overflow:auto;min-width:0"></div>
+      <div class="actions" style="flex-wrap:wrap">
+        ${pending.length ? '<button type="button" class="btn" id="ad-forget" style="margin-right:auto">Forget the waiting list</button>' : ''}
+        <button type="button" class="btn" id="ad-cancel">${pending.length ? 'Cancel' : 'Close'}</button>
+        ${pending.length ? '<button type="button" class="btn primary" id="ad-go">Look in the download folder</button>' : ''}
+      </div>
+    </div>`;
+  dialog.onclose = null;
+  dialog.onpaste = null;
+  dialog.classList.add('wide');
+  const $ = (id) => dialog.querySelector(`#${id}`);
+  const status = (s) => { $('ad-status').textContent = s; };
+  let phase = 'ready';
+
+  async function look(change = false) {
+    let dir;
+    try {
+      dir = await folderFor('nicotine-downloads', { mode: 'read', change });
+    } catch (e) {
+      return status(`Couldn't open that folder: ${e.message}`);
+    }
+    if (!dir) return status('Pick Nicotine+’s download folder (Preferences → Downloads → Download folder).');
+    status(`Reading ${dir.name}…`);
+    $('ad-progress').hidden = false;
+    const entries = await walk(dir);
+    const files = await readAll(entries, (d, t) => { $('ad-progress').firstElementChild.style.width = `${Math.round((d / t) * 100)}%`; });
+    const ok = (n) => playable({ name: n }) && taggable({ name: n });
+    found = matchDownloads(files, pending, ok).map((m) => {
+      const album = state.albums.find((a) => a.key === m.item.albumKey);
+      return { ...m, target: targetPath(m.item, m.file.name, state.pattern, album ? album.tracks[0].dir : m.item.dir) };
+    });
+    $('ad-progress').hidden = true;
+    const waiting = pending.length - found.length;
+    status(found.length
+      ? `${found.length} of ${pending.length} found in ${dir.name}.${waiting ? ` ${waiting} not there yet (still downloading, queued, or not found by Nicotine+).` : ''}`
+      : `None of the ${pending.length} songs are in ${dir.name} yet. Check Nicotine+'s Downloads tab, or pick another folder.`);
+    $('ad-list').innerHTML = found.map((m, i) => `
+      <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" class="ad-use" data-i="${i}" checked style="margin-top:3px">
+        <span style="min-width:0"><b>${esc(m.item.song.title)}</b> <span class="faint">· ${esc(m.item.albumTitle)} · ${esc(formatLabel(m.file))}</span><br>
+        <span class="faint mono" style="font-size:12px;word-break:break-all">${esc(m.file.path)}<br>→ ${esc(m.target)}</span></span></label>`).join('')
+      + '<button type="button" class="btn small" id="ad-other" style="align-self:flex-start">Use another download folder</button>';
+    $('ad-other').addEventListener('click', () => look(true));
+    for (const b of dialog.querySelectorAll('.ad-use')) b.addEventListener('change', setGo);
+    phase = 'found';
+    setGo();
+  }
+  function setGo() {
+    const n = dialog.querySelectorAll('.ad-use:checked').length;
+    $('ad-go').textContent = phase === 'ready' ? 'Look in the download folder' : n ? `Add ${n} song${n === 1 ? '' : 's'}` : 'Add songs';
+    $('ad-go').disabled = phase === 'found' && !n;
+  }
+
+  async function add() {
+    if (!(await needWrite())) return;
+    const list = [...dialog.querySelectorAll('.ad-use:checked')].map((b) => found[Number(b.dataset.i)]);
+    for (const el of dialog.querySelectorAll('button, input')) el.disabled = true;
+    const done = new Set();
+    const failed = [], skipped = [];
+    for (const [i, m] of list.entries()) {
+      status(`Adding ${i + 1} of ${list.length}: ${m.item.song.title}`);
+      const slash = m.target.lastIndexOf('/');
+      const dirPath = slash >= 0 ? m.target.slice(0, slash) : '', name = m.target.slice(slash + 1);
+      try {
+        const d = await getDir(state.root, dirPath, true);
+        try { await d.getFileHandle(name); skipped.push(m.target); continue; } catch { /* not there: good */ }
+        const bytes = await updateBuffer(await m.file.handle.getFile(), tagPatch(m.item));
+        await writeFileData(await d.getFileHandle(name, { create: true }), bytes);
+        done.add(m.item.id);
+      } catch (e) {
+        failed.push({ what: m.target, error: e.message || String(e) });
+      }
+    }
+    saveWanted(loadWanted().filter((x) => !done.has(x.id)));
+    dialog.close();
+    await scan(state.root);
+    toast(`Added ${done.size} song${done.size === 1 ? '' : 's'}${skipped.length ? `, ${skipped.length} already there` : ''}${failed.length ? `, ${failed.length} failed: ${failed[0].error}` : ''}.`, 7000);
+    if (failed.length) console.error('add downloads', failed);
+  }
+
+  $('ad-cancel').addEventListener('click', () => dialog.close());
+  $('ad-forget')?.addEventListener('click', () => {
+    if (!confirm(`Forget the ${pending.length} song${pending.length === 1 ? '' : 's'} waiting to be added? Nothing on disk changes; Nicotine+ keeps its downloads.`)) return;
+    saveWanted([]);
+    dialog.close();
+    render();
+  });
+  $('ad-go')?.addEventListener('click', () => {
+    if (phase === 'ready') look().catch((e) => status(`Couldn't read the folder: ${e.message}`));
+    else add();
+  });
+  dialog.showModal();
 }
 
 // ----- Find lyrics (LRCLIB), embedded in the tags -----
@@ -1357,6 +1617,12 @@ app.addEventListener('click', async (e) => {
   }
   if (d.action === 'find-covers') return openBatchCoverDialog();
   if (d.action === 'find-lyrics') return openLyricsDialog(state.tracks, 'all songs');
+  if (d.action === 'find-missing') return openMissingDialog(state.albums, 'all albums');
+  if (d.action === 'add-downloads') return openAddDownloads();
+  if (d.missingAlbum) {
+    const a = state.albums.find((x) => x.key === d.missingAlbum);
+    return a && openMissingDialog([a], a.title);
+  }
   if (d.lyricsAlbum) {
     const a = state.albums.find((x) => x.key === d.lyricsAlbum);
     return a && openLyricsDialog(a.tracks, a.title);
