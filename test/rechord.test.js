@@ -7,6 +7,7 @@ import { packRgb565, squareCrop, coverPlan, fitWithin, COVER_BYTES, COVER_FILE, 
 import { luceneEscape, cleanAlbum, searchQuery, parseGroups, coverUrls, normName, rankMatches } from '../src/coversearch.js';
 import { detectNaming, findLeftovers } from '../src/naming.js';
 import { parseReleases, parseRecordingReleases, parseRelease, matchTracks, tagChanges, patchFor, normTitle, isCompilationSingle } from '../src/tagcheck.js';
+import { lyricsQuery, lyricsOf, pickResult, previewLines } from '../src/lyrics.js';
 
 let id = 0;
 const T = (path, tags = {}, format = {}) => {
@@ -331,4 +332,38 @@ test('isCompilationSingle: Various Artists with up to 3 songs', () => {
   assert.equal(isCompilationSingle(A('Various Artists', 1)), true);
   assert.equal(isCompilationSingle(A('Various Artists', 12)), false);
   assert.equal(isCompilationSingle(A('Clairo', 1)), false);
+});
+
+// ---- lyrics (LRCLIB) ----
+test('lyricsQuery: title, artist, album and rounded length; nothing without title or artist', () => {
+  assert.deepEqual(lyricsQuery(mk('a/1.flac', { title: 'Alewife', artist: 'Clairo', album: 'Immunity' }, 200.6)),
+    { track_name: 'Alewife', artist_name: 'Clairo', album_name: 'Immunity', duration: '201' });
+  assert.deepEqual(lyricsQuery(mk('a/1.flac', { title: 'X', albumartist: 'Y' })), { track_name: 'X', artist_name: 'Y' });
+  assert.equal(lyricsQuery(mk('a/1.flac', { artist: 'Y' })), null);
+});
+
+test('lyricsOf: synced preferred, plain otherwise, instrumental marked, empty is nothing', () => {
+  const rec = { syncedLyrics: '[00:01.00] Hi\n', plainLyrics: 'Hi\n' };
+  assert.deepEqual(lyricsOf(rec), { kind: 'synced', text: '[00:01.00] Hi' });
+  assert.deepEqual(lyricsOf(rec, false), { kind: 'plain', text: 'Hi' });
+  assert.deepEqual(lyricsOf({ syncedLyrics: '[00:01.00] Hi' }, false), { kind: 'synced', text: '[00:01.00] Hi' });
+  assert.deepEqual(lyricsOf({ instrumental: true }), { kind: 'instrumental', text: '' });
+  assert.equal(lyricsOf({ syncedLyrics: '', plainLyrics: null }), null);
+  assert.equal(lyricsOf(null), null);
+});
+
+test('pickResult: same song and artist, length within 3 s, synced first then closest', () => {
+  const t = mk('a/1.flac', { title: 'Super Rich Kids (feat. Earl Sweatshirt)', artist: 'Frank Ocean' }, 305);
+  const r = (id, trackName, artistName, duration, syncedLyrics = '') => ({ id, trackName, artistName, duration, syncedLyrics });
+  const results = [
+    r(1, 'Super Rich Kids', 'Frank Ocean', 320, 'x'),          // too long: another version
+    r(2, 'Super Rich Kids', 'Frank Ocean feat. Earl Sweatshirt', 306),
+    r(3, 'Super Rich Kids', 'Frank Ocean', 304, 'x'),
+    r(4, 'Super Rich Kids (Remix)', 'Frank Ocean', 305, 'x'),
+    r(5, 'Super Rich Kids', 'Someone Else', 305, 'x'),
+  ];
+  assert.equal(pickResult(results, t).id, 3);
+  assert.equal(pickResult([results[1]], t).id, 2);
+  assert.equal(pickResult([results[0], results[3]], t), null);
+  assert.deepEqual(previewLines('[00:01.00] One\n[00:02.00]\n[00:03.10][00:09.00] Two\nThree\nFour\nFive'), ['One', 'Two', 'Three', 'Four']);
 });

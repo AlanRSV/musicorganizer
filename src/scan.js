@@ -35,6 +35,7 @@ export async function readTrack(entry, id) {
       genre: first(c.genre) || '',
       compilation: !!c.compilation,
     };
+    t.hasLyrics = (c.lyrics || []).some((l) => (l.text || '').trim() || l.syncText?.length);
     const f = md.format;
     t.format = {
       codec: f.codec || '',

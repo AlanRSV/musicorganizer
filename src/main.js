@@ -14,6 +14,7 @@ import { makeCovers, applyCoverPlan, prepareCover, setAlbumCover, folderImageUrl
 import { searchAlbums, downloadCover, coverUrls, rankMatches } from './coversearch.js';
 import { mountPlayer, playerDebug } from './player.js';
 import { detectNaming, findLeftovers } from './naming.js';
+import { findLyrics, previewLines } from './lyrics.js';
 import { findReleases, getRelease, matchTracks, tagChanges, patchFor, isCompilationSingle } from './tagcheck.js';
 
 const app = document.getElementById('app');
@@ -275,6 +276,7 @@ function renderAlbums() {
           <input type="search" id="q" placeholder="Search albums, artists, tracks" value="${esc(state.query)}">
         </label>
         <button class="btn" data-action="find-covers">Find missing covers</button>
+        <button class="btn" data-action="find-lyrics">Find lyrics</button>
       </div>
     </div>
     <div class="chips">${chip('all', 'All')}${chip('flac', 'FLAC')}${chip('mp3', 'MP3')}${chip('hires', 'Hi-res')}${chip('issues', 'Needs attention')}</div>
@@ -320,6 +322,7 @@ function renderAlbumDetail() {
       <button class="btn" data-edit-album="${esc(a.key)}">Edit album tags for all tracks</button>
       <button class="btn" data-set-cover="${esc(a.key)}">${covers.get(a.key) ? 'Change cover…' : 'Set cover…'}</button>
       <button class="btn" data-tag-check="${esc(a.key)}">Check tags online…</button>
+      <button class="btn" data-lyrics-album="${esc(a.key)}">Find lyrics…</button>
     </div>`;
 }
 
@@ -677,6 +680,151 @@ function openBatchCoverDialog() {
 
   dialog.showModal();
   run().catch((e) => { if (e.name !== 'AbortError') status(`Stopped: ${e.message}`); });
+}
+
+// ----- Find lyrics (LRCLIB), embedded in the tags -----
+function openLyricsDialog(tracks, scope) {
+  const songs = tracks.filter(taggable);
+  const ctl = new AbortController();
+  const { signal } = ctl;
+  const rows = [];   // { track, el, found }
+  let phase = 'ready';
+  const have = songs.filter((t) => t.hasLyrics).length;
+  dialog.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+      <h2 id="tag-dialog-title">Find lyrics · ${esc(scope)}</h2>
+      <div class="faint" id="ly-status" style="font-size:13px">${songs.length} song${songs.length === 1 ? '' : 's'}${have ? `, ${have} already with lyrics` : ''}.${songs.length < tracks.length ? ` ${tracks.length - songs.length} in other formats are skipped (only FLAC, WAV and MP3 tags are written here).` : ''}</div>
+      <div id="ly-options" style="display:flex;flex-direction:column;gap:8px">
+        <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" id="ly-synced" checked>
+          <span>Prefer timed lyrics<br><span class="faint" style="font-size:13px">Lines that follow the song in Navidrome and Arpeggi. Plain text when there are none.</span></span></label>
+        <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" id="ly-replace">
+          <span>Also look up songs that already have lyrics (and replace them)</span></label>
+      </div>
+      <div class="progress" id="ly-progress" hidden><div style="width:0%"></div></div>
+      <div id="ly-list" style="display:flex;flex-direction:column;gap:6px;max-height:50vh;overflow:auto;min-width:0"></div>
+      <span class="faint" style="font-size:12px">From <a href="https://lrclib.net" target="_blank" rel="noopener">LRCLIB</a>, a free lyrics database. Each song's title, artist, album and length are sent; nothing else is. Lyrics are embedded in the files' tags; the audio isn't touched.</span>
+      <div class="actions">
+        <button type="button" class="btn" id="ly-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="ly-go">Search</button>
+      </div>
+    </div>`;
+  dialog.onclose = null;
+  dialog.onpaste = null;
+  dialog.classList.add('wide');
+  const $ = (id) => dialog.querySelector(`#${id}`);
+  const status = (s) => { $('ly-status').textContent = s; };
+  const progress = (f) => { $('ly-progress').firstElementChild.style.width = `${Math.round(f * 100)}%`; };
+  const ticked = () => rows.filter((r) => r.found && r.el.querySelector('.ly-use').checked);
+  const todo = () => songs.filter((t) => $('ly-replace').checked || !t.hasLyrics);
+  const setGo = () => {
+    const btn = $('ly-go');
+    if (phase === 'ready') {
+      const n = todo().length;
+      btn.textContent = n ? `Search ${n} song${n === 1 ? '' : 's'}` : 'Nothing to search';
+      btn.disabled = !n;
+      btn.title = n ? `About ${Math.max(1, Math.round((n * 1.2) / 60))} min` : '';
+    } else {
+      const n = ticked().length;
+      btn.textContent = n ? `Save lyrics for ${n} song${n === 1 ? '' : 's'}` : 'Save lyrics';
+      btn.disabled = phase !== 'found' || !n;
+    }
+  };
+  $('ly-replace').addEventListener('change', setGo);
+  setGo();
+
+  const BADGE = { synced: ['Timed', 'var(--ok)'], plain: ['Plain', 'var(--info)'], instrumental: ['Instrumental', 'var(--text-2)'] };
+  function addRow(t) {
+    const el = document.createElement('div');
+    el.style.cssText = 'display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;align-items:start';
+    el.innerHTML = `
+      <input type="checkbox" class="ly-use" disabled aria-label="Save lyrics for ${esc(t.tags.title || t.name)}" style="margin-top:3px">
+      <div style="min-width:0">
+        <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(t.tags.title || t.name)}</b> <span class="faint">· ${esc(t.tags.artist || '')}</span></div>
+        <div class="ly-note faint" style="font-size:12px">Waiting…</div>
+      </div>`;
+    el.querySelector('.ly-use').addEventListener('change', setGo);
+    $('ly-list').appendChild(el);
+    const row = { track: t, el, found: null };
+    rows.push(row);
+    return row;
+  }
+  function showFound(row, f) {
+    const note = row.el.querySelector('.ly-note');
+    if (!f) { note.textContent = 'Not found'; return; }
+    row.found = f;
+    const [label, color] = BADGE[f.kind];
+    const where = f.exact ? '' : ` · close match: ${esc(f.from.track)} – ${esc(f.from.artist)}`;
+    if (f.kind === 'instrumental') {
+      note.innerHTML = `<b style="color:${color}">${label}</b>${where} · nothing to save`;
+      row.found = null;
+      return;
+    }
+    note.innerHTML = `<details><summary style="cursor:pointer"><b style="color:${color}">${label}</b>${where}</summary>
+      <div style="white-space:pre-line;margin-top:4px">${esc(previewLines(f.text).join('\n'))}…</div></details>`;
+    const box = row.el.querySelector('.ly-use');
+    box.disabled = false;
+    box.checked = true;
+  }
+
+  async function search() {
+    phase = 'searching';
+    const list = todo();
+    $('ly-options').hidden = true;
+    $('ly-progress').hidden = false;
+    setGo();
+    const preferSynced = $('ly-synced').checked;
+    list.forEach(addRow);
+    for (let i = 0; i < rows.length; i++) {
+      if (signal.aborted) return;
+      status(`Searching ${i + 1} of ${rows.length}: ${rows[i].track.tags.title || rows[i].track.name}`);
+      progress(i / rows.length);
+      try {
+        showFound(rows[i], await findLyrics(rows[i].track, { preferSynced, signal }));
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+        rows[i].el.querySelector('.ly-note').textContent = `Search failed: ${e.message}`;
+      }
+    }
+    progress(1);
+    phase = 'found';
+    const found = rows.filter((r) => r.found);
+    const timed = found.filter((r) => r.found.kind === 'synced').length;
+    status(`Lyrics for ${found.length} of ${rows.length} song${rows.length === 1 ? '' : 's'} (${timed} timed). Untick any that look wrong; open one to preview it.`);
+    setGo();
+  }
+
+  async function save() {
+    if (!(await needWrite())) return;
+    const list = ticked();
+    phase = 'saving';
+    for (const el of dialog.querySelectorAll('button, input')) el.disabled = true;
+    let ok = 0;
+    const failed = [];
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i].track;
+      status(`Saving ${i + 1} of ${list.length}: ${t.tags.title || t.name}`);
+      progress(i / list.length);
+      try {
+        await writeFileData(t.handle, await updateBuffer(await t.handle.getFile(), { lyrics: list[i].found.text }));
+        Object.assign(t, await readTrack({ path: t.path, name: t.name, dir: t.dir, handle: t.handle, parent: t.parent }, t.id));
+        ok++;
+      } catch (e) {
+        failed.push({ track: t.path, error: e.message || String(e) });
+      }
+    }
+    dialog.close();
+    recompute();
+    render();
+    toast(`Lyrics saved in ${ok} song${ok === 1 ? '' : 's'}${failed.length ? `. ${failed.length} failed: ${failed[0].error}` : '.'}`, 6000);
+    if (failed.length) console.error('lyrics', failed);
+  }
+
+  $('ly-cancel').addEventListener('click', () => { ctl.abort(); dialog.close(); });
+  $('ly-go').addEventListener('click', () => {
+    if (phase === 'ready') search().catch((e) => { if (e.name !== 'AbortError') status(`Stopped: ${e.message}`); });
+    else if (phase === 'found') save();
+  });
+  dialog.showModal();
 }
 
 // ----- Check an album's tags against MusicBrainz -----
@@ -1208,6 +1356,11 @@ app.addEventListener('click', async (e) => {
     return a && openCoverDialog(a);
   }
   if (d.action === 'find-covers') return openBatchCoverDialog();
+  if (d.action === 'find-lyrics') return openLyricsDialog(state.tracks, 'all songs');
+  if (d.lyricsAlbum) {
+    const a = state.albums.find((x) => x.key === d.lyricsAlbum);
+    return a && openLyricsDialog(a.tracks, a.title);
+  }
   if (d.tagCheck) {
     const a = state.albums.find((x) => x.key === d.tagCheck);
     return a && openTagCheck(a);
