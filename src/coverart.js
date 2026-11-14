@@ -105,6 +105,26 @@ export async function folderImageUrl(root, dirs) {
   return null;
 }
 
+/**
+ * Whether an album has a cover: a cover image file beside its tracks, or a picture embedded in
+ * one of its first `look` tracks (what the album grid shows). Unreadable files count as no picture.
+ */
+export async function albumHasCover(root, tracks, look = 3) {
+  for (const dir of new Set(tracks.map((t) => t.dir))) {
+    try {
+      for await (const [name, h] of (await getDir(root, dir)).entries()) {
+        if (h.kind === 'file' && IMAGE_NAMES.includes(name.toLowerCase())) return true;
+      }
+    } catch { /* folder gone */ }
+  }
+  for (const t of tracks.slice(0, look)) {
+    try {
+      if (selectCover((await parseBlob(await t.handle.getFile(), { duration: false })).common.picture)) return true;
+    } catch { /* unreadable: try the next one */ }
+  }
+  return false;
+}
+
 /** The album picture for a folder: an image file in it, else the first track with an embedded one. */
 export async function coverSource(dirHandle, tracksInDir) {
   const files = new Map();

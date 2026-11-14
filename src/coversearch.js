@@ -49,6 +49,29 @@ export function parseGroups(json, minScore = 60) {
     .sort((a, b) => b.score - a.score || (order[a.type.split(' · ')[0]] ?? 9) - (order[b.type.split(' · ')[0]] ?? 9));
 }
 
+/** A name reduced for comparing: case, accents, punctuation, "the" and "&"/"and" don't matter. */
+export function normName(s) {
+  return cleanAlbum(s).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\bthe\b/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Batch search: the results in the order to try them, each marked `sure` when its title is the
+ * album's and its artist is the album's (or the album has none). Sure ones come first; the rest
+ * keep MusicBrainz's order and need the user's look before they're used.
+ */
+export function rankMatches(groups, artist, album) {
+  const al = normName(album);
+  const ar = /^various( artists)?$|^unknown artist$/i.test(String(artist ?? '').trim()) ? '' : normName(artist);
+  const marked = groups.map((g) => {
+    const ga = normName(g.artist);
+    const sure = !!al && normName(g.title) === al && (!ar || ga === ar || ga.includes(ar) || (!!ga && ar.includes(ga)));
+    return { ...g, sure };
+  });
+  return [...marked.filter((g) => g.sure), ...marked.filter((g) => !g.sure)];
+}
+
 /** The Cover Art Archive's front cover of a release group: thumbnail, then the sizes to download. */
 export function coverUrls(id) {
   return {
@@ -67,12 +90,13 @@ const wait = (ms, signal) => new Promise((resolve, reject) => {
 
 async function mbGet(query, signal) {
   for (let attempt = 0; ; attempt++) {
-    const gap = 1100 - (Date.now() - last);
+    const gap = 1250 - (Date.now() - last);
     if (gap > 0) await wait(gap, signal);
     last = Date.now();
     const r = await fetch(`${MB}?fmt=json&limit=12&query=${encodeURIComponent(query)}`, { signal, headers: { Accept: 'application/json' } });
     if (r.ok) return r.json();
-    if (r.status === 503 && attempt < 3) { await wait(1500 * (attempt + 1), signal); continue; }
+    // Busy: back off longer each time (a batch search runs many in a row).
+    if (r.status === 503 && attempt < 5) { await wait(2000 * (attempt + 1), signal); continue; }
     throw new Error(r.status === 503 ? 'MusicBrainz is busy. Try again in a moment.' : `MusicBrainz answered ${r.status}.`);
   }
 }

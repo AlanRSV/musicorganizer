@@ -10,8 +10,8 @@ import {
 import { readAll, readTrack, loadCover } from './scan.js';
 import { readPlaylistRows, matchPlaylist, playlistFor, rewriteM3u, missingCsv, RECHORD_LISTS } from './playlists.js';
 import { coverPlan, COVER_NAME, COVER_FILE, COVER_MAX } from './covers.js';
-import { makeCovers, applyCoverPlan, prepareCover, setAlbumCover, folderImageUrl } from './coverart.js';
-import { searchAlbums, downloadCover, coverUrls } from './coversearch.js';
+import { makeCovers, applyCoverPlan, prepareCover, setAlbumCover, folderImageUrl, albumHasCover } from './coverart.js';
+import { searchAlbums, downloadCover, coverUrls, rankMatches } from './coversearch.js';
 import { mountPlayer, playerDebug } from './player.js';
 
 const app = document.getElementById('app');
@@ -263,6 +263,7 @@ function renderAlbums() {
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
           <input type="search" id="q" placeholder="Search albums, artists, tracks" value="${esc(state.query)}">
         </label>
+        <button class="btn" data-action="find-covers">Find missing covers</button>
       </div>
     </div>
     <div class="chips">${chip('all', 'All')}${chip('flac', 'FLAC')}${chip('mp3', 'MP3')}${chip('hires', 'Hi-res')}${chip('issues', 'Needs attention')}</div>
@@ -479,6 +480,191 @@ function openCoverDialog(album) {
     if (res.failed.length) console.error('set cover', res.failed);
   });
   dialog.showModal();
+}
+
+// ----- Find missing covers (batch) -----
+/** Resolves true if the image at `url` loads (the archive answers 404 when it has no cover). */
+function imageLoads(url, signal) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const done = (ok) => { img.onload = img.onerror = null; resolve(ok); };
+    img.onload = () => done(true);
+    img.onerror = () => done(false);
+    signal?.addEventListener('abort', () => { img.src = ''; done(false); }, { once: true });
+    img.src = url;
+  });
+}
+
+function openBatchCoverDialog() {
+  const rechord = state.fw.id === 'rechord';
+  const ctl = new AbortController();
+  const { signal } = ctl;
+  let saving = false;
+  const rows = [];   // { album, artist, name, el, chosen, alts }
+  dialog.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+      <h2 id="tag-dialog-title">Find missing covers</h2>
+      <div class="faint" id="bc-status" style="font-size:13px">Looking for albums without a cover…</div>
+      <div class="progress" id="bc-progress"><div style="width:0%"></div></div>
+      <div id="bc-list" style="display:flex;flex-direction:column;gap:10px;max-height:52vh;overflow:auto;min-width:0"></div>
+      <span class="faint" style="font-size:12px">Matched with <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a>, covers from the <a href="https://coverartarchive.org" target="_blank" rel="noopener">Cover Art Archive</a>. Each album's artist and name are sent; nothing else is. <b>Sure</b> matches (same album name and artist) are ticked; check the others yourself.</span>
+      <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" id="bc-embed" checked>
+        <span>Embed in the tracks' tags (FLAC, WAV and MP3; the audio isn't touched)</span></label>
+      <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" id="bc-folder" checked>
+        <span>Save <span class="mono">${COVER_FILE}</span> in each album's folder</span></label>
+      ${rechord ? `<div class="faint" style="font-size:13px">ReChord's Now Playing covers (<span class="mono">${COVER_NAME}</span>) are made too.</div>` : ''}
+      <div class="actions">
+        <button type="button" class="btn" id="bc-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="bc-save" disabled>Save covers</button>
+      </div>
+    </div>`;
+  dialog.onclose = null;
+  dialog.onpaste = null;
+  dialog.classList.add('wide');
+  const $ = (id) => dialog.querySelector(`#${id}`);
+  const status = (s) => { $('bc-status').textContent = s; };
+  const progress = (f) => { $('bc-progress').firstElementChild.style.width = `${Math.round(f * 100)}%`; };
+  const ticked = () => rows.filter((r) => r.chosen && r.el.querySelector('.bc-use').checked);
+  const updateSave = () => {
+    const n = ticked().length;
+    $('bc-save').disabled = saving || !n;
+    $('bc-save').textContent = n ? `Save ${n} cover${n === 1 ? '' : 's'}` : 'Save covers';
+  };
+
+  function addRow(album) {
+    const el = document.createElement('div');
+    el.style.cssText = 'display:grid;grid-template-columns:auto 72px minmax(0,1fr);gap:12px;align-items:center';
+    el.innerHTML = `
+      <input type="checkbox" class="bc-use" disabled aria-label="Use this cover for ${esc(album.title)}">
+      <div class="bc-thumb" style="width:72px;height:72px;border-radius:8px;overflow:hidden;background:${tileBg(album.key)};display:flex;align-items:center;justify-content:center">
+        <span class="initials" style="font-size:18px">${esc(initials(album.title))}</span></div>
+      <div style="display:flex;flex-direction:column;gap:3px;min-width:0">
+        <b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(album.title)}</b>
+        <span class="faint" style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(album.artist)}</span>
+        <span class="bc-note faint" style="font-size:12px">Waiting…</span>
+        <div class="bc-alts" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+      </div>`;
+    el.querySelector('.bc-use').addEventListener('change', updateSave);
+    $('bc-list').appendChild(el);
+    const row = { album, el, chosen: null,
+      artist: album.artist === 'Unknown Artist' ? '' : album.artist,
+      name: album.tracks[0]?.tags.album || album.title };
+    rows.push(row);
+    return row;
+  }
+
+  function choose(row, g, tick) {
+    row.chosen = g;
+    row.el.querySelector('.bc-thumb').innerHTML = `<img src="${coverUrls(g.id).thumb}" alt="" style="width:100%;height:100%;object-fit:cover">`;
+    const note = row.el.querySelector('.bc-note');
+    note.innerHTML = `${g.sure ? '<b style="color:var(--ok)">Sure match</b>' : '<b style="color:var(--accent)">Check this one</b>'} · ${esc(g.title)} – ${esc(g.artist)}${g.year || g.type ? ` (${esc([g.year, g.type].filter(Boolean).join(' · '))})` : ''}`;
+    const box = row.el.querySelector('.bc-use');
+    box.disabled = false;
+    if (tick !== undefined) box.checked = tick;
+    for (const a of row.el.querySelectorAll('.bc-alt')) a.style.borderColor = a.dataset.id === g.id ? 'var(--accent)' : 'transparent';
+    updateSave();
+  }
+
+  async function findFor(row) {
+    const note = row.el.querySelector('.bc-note');
+    if (!row.name) { note.textContent = 'No album name in the tags to search for.'; return; }
+    note.textContent = 'Searching…';
+    const found = rankMatches(await searchAlbums(row.artist, row.name, { signal }), row.artist, row.name);
+    const withCover = [];
+    for (const g of found.slice(0, 6)) {                 // the archive has covers for most, not all
+      if (await imageLoads(coverUrls(g.id).thumb, signal)) withCover.push(g);
+      if (signal.aborted) return;
+    }
+    if (!withCover.length) {
+      note.textContent = found.length ? 'Found on MusicBrainz, but the archive has no cover. Use Set cover… on its page.' : 'No match. Try Set cover… on its page with other words.';
+      return;
+    }
+    choose(row, withCover[0], withCover[0].sure);
+    if (withCover.length > 1) {
+      const alts = row.el.querySelector('.bc-alts');
+      alts.insertAdjacentHTML('beforeend', '<span class="faint" style="font-size:11px;align-self:center">Others:</span>');
+      for (const g of withCover) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'bc-alt';
+        b.dataset.id = g.id;
+        b.title = `${g.title} – ${g.artist}${g.year ? ` (${g.year})` : ''}${g.type ? ` · ${g.type}` : ''}`;
+        b.style.cssText = `width:40px;height:40px;padding:0;border-radius:6px;overflow:hidden;cursor:pointer;background:none;border:2px solid ${g === withCover[0] ? 'var(--accent)' : 'transparent'}`;
+        b.innerHTML = `<img src="${coverUrls(g.id).thumb}" alt="" style="width:100%;height:100%;object-fit:cover">`;
+        b.addEventListener('click', () => choose(row, g, true));
+        alts.appendChild(b);
+      }
+    }
+  }
+
+  async function run() {
+    const albums = state.albums;
+    const missing = [];
+    for (let i = 0; i < albums.length; i++) {
+      if (signal.aborted) return;
+      progress(i / albums.length);
+      if (!(await albumHasCover(state.root, albums[i].tracks))) missing.push(albums[i]);
+    }
+    progress(0);
+    if (!missing.length) { status(`All ${albums.length} albums have a cover.`); $('bc-cancel').textContent = 'Close'; return; }
+    missing.forEach(addRow);
+    for (let i = 0; i < rows.length; i++) {
+      if (signal.aborted) return;
+      status(`Searching ${i + 1} of ${rows.length}: ${rows[i].album.title}`);
+      progress(i / rows.length);
+      try {
+        await findFor(rows[i]);
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+        rows[i].el.querySelector('.bc-note').textContent = `Search failed: ${e.message}`;
+      }
+    }
+    progress(1);
+    const found = rows.filter((r) => r.chosen).length, sure = rows.filter((r) => r.chosen?.sure).length;
+    status(`${rows.length} album${rows.length === 1 ? '' : 's'} without a cover: ${found} found (${sure} sure)${found < rows.length ? `, ${rows.length - found} not found` : ''}. Tick the ones to save.`);
+  }
+
+  $('bc-cancel').addEventListener('click', () => { ctl.abort(); dialog.close(); });
+  $('bc-save').addEventListener('click', async () => {
+    const embed = $('bc-embed').checked, folderFile = $('bc-folder').checked;
+    if (!embed && !folderFile && !rechord) return status('Pick at least one place to save them.');
+    if (!(await needWrite())) return;
+    const todo = ticked();
+    ctl.abort();                                         // stop any search still going
+    saving = true;
+    for (const el of dialog.querySelectorAll('button, input')) el.disabled = true;
+    let saved = 0;
+    const failed = [];
+    for (let i = 0; i < todo.length; i++) {
+      const { album, chosen } = todo[i];
+      status(`Saving ${i + 1} of ${todo.length}: ${album.title}`);
+      progress(i / todo.length);
+      try {
+        const file = await downloadCover(chosen.id);
+        if (!file) throw new Error('the archive has no cover for it');
+        const cover = await prepareCover(file);
+        const res = await setAlbumCover(state.root, album.tracks, cover, { embed, folderFile, rechord, existing: state.coverDirs, writable: taggable });
+        for (const t of res.embedded) {
+          Object.assign(t, await readTrack({ path: t.path, name: t.name, dir: t.dir, handle: t.handle, parent: t.parent }, t.id));
+        }
+        const old = covers.get(album.key);
+        if (old) URL.revokeObjectURL(old);
+        covers.set(album.key, URL.createObjectURL(cover.blob));
+        if (res.failed.length) failed.push({ album: album.title, error: res.failed[0].error });
+        else saved++;
+      } catch (e) {
+        failed.push({ album: album.title, error: e.message || String(e) });
+      }
+    }
+    dialog.close();
+    recompute();
+    render();
+    toast(`${saved} cover${saved === 1 ? '' : 's'} saved${failed.length ? `. ${failed.length} failed: ${failed[0].album}: ${failed[0].error}` : '.'}`, 7000);
+    if (failed.length) console.error('find covers', failed);
+  });
+
+  dialog.showModal();
+  run().catch((e) => { if (e.name !== 'AbortError') status(`Stopped: ${e.message}`); });
 }
 
 // ----- Playlists -----
@@ -871,6 +1057,7 @@ app.addEventListener('click', async (e) => {
     const a = state.albums.find((x) => x.key === d.setCover);
     return a && openCoverDialog(a);
   }
+  if (d.action === 'find-covers') return openBatchCoverDialog();
   if (d.fix) return fixIssue(state.issues[Number(d.fix)]);
   if (d.action === 'export-plan') return exportPlan();
   if (d.action === 'apply') return applyOrganize(el);

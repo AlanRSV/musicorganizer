@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { FIRMWARES, firmwareOf, planMoves, detectIssues, isAudio } from '../src/rules.js';
 import { playlistFileName, buildPlaylist, playlistFor, buildM3u, rewriteM3u, RECHORD_LISTS } from '../src/playlists.js';
 import { packRgb565, squareCrop, coverPlan, fitWithin, COVER_BYTES, COVER_FILE, IMAGE_NAMES } from '../src/covers.js';
-import { luceneEscape, cleanAlbum, searchQuery, parseGroups, coverUrls } from '../src/coversearch.js';
+import { luceneEscape, cleanAlbum, searchQuery, parseGroups, coverUrls, normName, rankMatches } from '../src/coversearch.js';
 
 let id = 0;
 const T = (path, tags = {}, format = {}) => {
@@ -176,6 +176,28 @@ test('coverUrls: a thumbnail, then 1200 px, 500 px, the original', () => {
   const u = coverUrls('abc');
   assert.equal(u.thumb, 'https://coverartarchive.org/release-group/abc/front-250');
   assert.deepEqual(u.sizes.map((s) => s.split('/').pop()), ['front-1200', 'front-500', 'front']);
+});
+
+test('normName: case, accents, punctuation, "the", "&" and edition notes are ignored', () => {
+  assert.equal(normName('The Best Of'), normName('best of'));
+  assert.equal(normName('CAFUNÉ'), 'cafune');
+  assert.equal(normName('Simon & Garfunkel'), normName('Simon and Garfunkel'));
+  assert.equal(normName('IGOR [Deluxe Edition]'), 'igor');
+  assert.equal(normName('ランプ幻想'), normName('ランプ幻想'));
+  assert.notEqual(normName('ランプ幻想'), '');
+});
+
+test('rankMatches: exact title + artist first and sure; the rest kept in order, to be checked', () => {
+  const g = (id, title, artist) => ({ id, title, artist });
+  const groups = [g('live', 'channel ORANGE (Live)', 'Frank Ocean'), g('other', 'Channel Orange', 'Someone Else'), g('ok', 'Channel Orange', 'Frank Ocean')];
+  const r = rankMatches(groups, 'Frank Ocean', 'channel ORANGE');
+  assert.deepEqual(r.map((x) => [x.id, x.sure]), [['ok', true], ['live', false], ['other', false]]);
+  // no artist to compare (Various / Unknown): the title alone decides
+  assert.equal(rankMatches([g('v', 'Now 83', 'Various Artists')], 'Various Artists', 'Now 83')[0].sure, true);
+  assert.equal(rankMatches([g('u', 'Kiss Me', 'Sixpence None the Richer')], 'Unknown Artist', 'Kiss Me')[0].sure, true);
+  // a credit with a guest still counts
+  assert.equal(rankMatches([g('f', 'Bags', 'Clairo & Friend')], 'Clairo', 'Bags')[0].sure, true);
+  assert.deepEqual(rankMatches([], 'A', 'B'), []);
 });
 
 test('coverPlan: a moved album takes its cover along', () => {
