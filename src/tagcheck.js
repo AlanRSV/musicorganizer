@@ -147,6 +147,14 @@ export function tagChanges(tracks, rel, matches) {
     add(changes, 'artist', 'Artist', t.tags.artist, rt.artist);
     add(changes, 'track', 'Track #', t.tags.track, rt.no);
     if (rel.discs > 1 || (t.tags.disc && t.tags.disc !== rt.disc)) add(changes, 'disc', 'Disc #', t.tags.disc, rt.disc);
+    // Leftover counts from another edition ("track 3 of 7, disc 1 of 2" on a 10-track, 1-disc album).
+    const discs = rel.discs || 1, nowT = t.tags.tracks, nowD = t.tags.discs;
+    if ((rt.of && nowT && nowT !== rt.of) || (nowD && nowD !== discs)) {
+      const count = (n, what) => (n ? `${n} ${what}${n === 1 ? '' : 's'}` : '');
+      changes.push({ field: 'totals', label: 'Track / disc count',
+        from: [count(nowT, 'track'), count(nowD, 'disc')].filter(Boolean).join(', '),
+        to: [count(rt.of, 'track'), count(discs, 'disc')].filter(Boolean).join(', ') });
+    }
     out.push({ track: t, rt, changes });
   });
   return { album, tracks: out, unmatched: tracks.filter((_, i) => !matches[i]) };
@@ -166,6 +174,10 @@ export function patchFor(change, albumFields, withTrack, rel) {
       if (c.field === 'artist') patch.artist = c.to;
       if (c.field === 'track') patch.track = { no: c.to, of: change.rt.of || null };
       if (c.field === 'disc') patch.disk = { no: c.to, of: rel.discs || null };
+    }
+    if (change.changes.some((c) => c.field === 'totals')) {
+      patch.track ||= { no: change.track.tags.track ?? change.rt.no, of: change.rt.of || null };
+      patch.disk ||= { no: change.track.tags.disc || change.rt.disc || 1, of: rel.discs || 1 };
     }
   }
   return patch;

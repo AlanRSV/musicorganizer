@@ -278,7 +278,7 @@ export function detectIssues(tracks, fw = FIRMWARES.recho) {
       seen.set(k, t);
     }
     const totals = new Set(numbered.map((t) => t.tags.discs).filter((n) => n > 0));
-    if (!clash && totals.size > 1) clash = 'Track numbers from different editions';
+    if (!clash && totals.size > 1 && new Set(numbered.map(disc)).size > 1) clash = 'Track numbers from different editions';
     if (clash) {
       const t = [...numbered].sort((a, b) => naturalCompare(a.name, b.name))[0];
       issues.push({ kind: 'out-of-order', track: t, path: t.dir || '(top folder)', message: clash,

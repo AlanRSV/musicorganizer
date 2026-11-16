@@ -414,3 +414,15 @@ test('cleanPatch: writing the album artist to a FLAC/Ogg file drops the other sp
   assert.deepEqual(cleanPatch('a.mp3', { albumartist: 'X' }), { albumartist: 'X' });
   assert.deepEqual(cleanPatch('a.flac', { album: 'X' }), { album: 'X' });
 });
+
+test('tagChanges + patchFor: stale track/disc counts are offered and written', async () => {
+  const { tagChanges, patchFor } = await import('../src/tagcheck.js');
+  const rel = { title: 'D', artist: 'M', year: '2016', discs: 1, tracks: [{ disc: 1, no: 1, of: 10, title: 'A', artist: 'M' }] };
+  const t = { id: 1, name: '01 - A.flac', tags: { title: 'A', artist: 'M', album: 'D', albumartist: 'M', year: 2016, track: 1, tracks: 7, disc: 1, discs: 2 } };
+  const ch = tagChanges([t], rel, [rel.tracks[0]]);
+  assert.deepEqual(ch.tracks[0].changes.map((c) => [c.field, c.from, c.to]), [['totals', '7 tracks, 2 discs', '10 tracks, 1 disc']]);
+  assert.deepEqual(patchFor(ch.tracks[0], [], true, rel), { track: { no: 1, of: 10 }, disk: { no: 1, of: 1 } });
+  // counts that agree: nothing
+  const ok = { ...t, tags: { ...t.tags, tracks: 10, discs: 1 } };
+  assert.equal(tagChanges([ok], rel, [rel.tracks[0]]).tracks[0].changes.length, 0);
+});

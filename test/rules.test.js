@@ -129,3 +129,8 @@ test('order check: numbering from mixed editions asks for a tag check, not a ren
     T('J/G/07 - Lover, You Should\'ve.flac', { artist: 'J', title: 'Lover, You Should\'ve', track: 7 })];
   assert.deepEqual(detectIssues(same).map((i) => i.kind).filter((k) => k !== 'missing-tags'), ['duplicate']);
 });
+
+test('order check: leftover disc counts on a one-disc album are left alone', () => {
+  const t = (n, discs) => T(`M/D/${String(n).padStart(2, '0')} - S${n}.flac`, { albumartist: 'M', album: 'D', title: `S${n}`, track: n, disc: 1, discs });
+  assert.equal(detectIssues([t(1, 2), t(2, 1), t(3, 1)]).filter((i) => i.kind === 'out-of-order').length, 0);
+});
