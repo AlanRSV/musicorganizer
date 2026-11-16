@@ -99,3 +99,33 @@ test('planMoves reuses existing folder capitalization instead of looping forever
   const n2 = T('in/2.flac', { albumartist: 'BAND', album: 'lp', title: 'Two', track: 2 });
   assert.deepEqual(planMoves([n1, n2], p).map((m) => m.to), ['Band/LP/01 - One.flac', 'Band/LP/02 - Two.flac']);
 });
+
+test('multi-disc albums: Organize and the order check prefix the disc ("2-01")', () => {
+  const P = '{albumartist}/{album}/{track:02} - {title}';
+  const a = (no, disc, title) => T(`X/Y/${String(no).padStart(2, '0')} - ${title}.flac`, { albumartist: 'X', album: 'Y', title, track: no, disc, discs: 2 });
+  const tracks = [a(1, 1, 'One'), a(2, 1, 'Two'), a(1, 2, 'Three')];
+  assert.deepEqual(planMoves(tracks, P).map((m) => m.to), ['X/Y/1-01 - One.flac', 'X/Y/2-01 - Three.flac', 'X/Y/1-02 - Two.flac']);
+  const issues = detectIssues(tracks).filter((i) => i.kind === 'out-of-order');
+  assert.deepEqual(issues.map((i) => i.to), ['X/Y/2-01 - Three.flac', 'X/Y/1-02 - Two.flac']);
+  // renamed: nothing left to do
+  const done = [T('X/Y/1-01 - One.flac', tracks[0].tags), T('X/Y/1-02 - Two.flac', tracks[1].tags), T('X/Y/2-01 - Three.flac', tracks[2].tags)];
+  assert.equal(planMoves(done, P).length, 0);
+  assert.equal(detectIssues(done).filter((i) => i.kind === 'out-of-order').length, 0);
+});
+
+test('order check: numbering from mixed editions asks for a tag check, not a rename', () => {
+  const t = (name, track, disc, discs) => T(`M/D/${name}.flac`, { albumartist: 'M', album: 'D', title: name.slice(5), track, disc, discs });
+  const tracks = [t('01 - Congratulations', 1, 1, 2), t('01 - Planet God Damn', 1, 2, 2), t('02 - Dang!', 2, 1, 1), t('04 - Skin', 4, 1, 1)];
+  const issues = detectIssues(tracks).filter((i) => i.kind === 'out-of-order');
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].message, 'Track numbers from different editions');
+  assert.equal(issues[0].path, 'M/D');
+  assert.ok(issues[0].tagCheck);
+  assert.equal(planMoves(tracks, '{albumartist}/{album}/{track:02} - {title}').length, 0);   // no disc prefixes
+  // two different songs with one number: same; the same song twice is a duplicate instead
+  const dup = [t('07 - Lover', 7, 1, 1), t('07 - Other', 7, 1, 1), t('08 - Eight', 8, 1, 1)];
+  assert.equal(detectIssues(dup).find((i) => i.kind === 'out-of-order').message, 'Two tracks numbered 7');
+  const same = [T('J/G/07 - Lover, You Should’ve.flac', { artist: 'J', title: 'Lover, You Should’ve', track: 7 }),
+    T('J/G/07 - Lover, You Should\'ve.flac', { artist: 'J', title: 'Lover, You Should\'ve', track: 7 })];
+  assert.deepEqual(detectIssues(same).map((i) => i.kind).filter((k) => k !== 'missing-tags'), ['duplicate']);
+});

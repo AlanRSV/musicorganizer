@@ -407,3 +407,10 @@ test('matchDownloads: by title (tag or file name), artist in tags or path, lengt
   assert.equal(targetPath(items[0], '02 Impossible.flac', '{albumartist}/{album}/{track:02} - {title}'), 'Clairo/Immunity/02 - Impossible.flac');
   assert.deepEqual(tagPatch(items[0]), { title: 'Impossible', artist: 'Clairo', album: 'Immunity', albumartist: 'Clairo', track: { no: 2, of: 3 }, date: '2019' });   // year from the release
 });
+
+test('cleanPatch: writing the album artist to a FLAC/Ogg file drops the other spellings', async () => {
+  const { cleanPatch } = await import('../src/tagwrite.js');
+  assert.deepEqual(cleanPatch('a.flac', { albumartist: 'Van Morrison' }), { albumartist: 'Van Morrison', native: { 'ALBUM ARTIST': null, ALBUM_ARTIST: null } });
+  assert.deepEqual(cleanPatch('a.mp3', { albumartist: 'X' }), { albumartist: 'X' });
+  assert.deepEqual(cleanPatch('a.flac', { album: 'X' }), { album: 'X' });
+});

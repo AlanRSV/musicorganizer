@@ -77,7 +77,7 @@ const TOKEN = /\{(\w+)(?::(\d+))?\}/g;
  * Build the new relative path for a track from a pattern such as
  * "{albumartist}/{album}/{track:02} - {title}". The extension is added automatically.
  */
-export function buildPath(pattern, t) {
+export function buildPath(pattern, t, { multiDisc = false } = {}) {
   const tags = t.tags || {};
   const values = {
     artist: tags.artist || 'Unknown Artist',
@@ -96,6 +96,8 @@ export function buildPath(pattern, t) {
       if (v === undefined) return `{${key}}`;
       v = String(v);
       if (pad && v !== '') v = v.padStart(Number(pad), '0');
+      // Albums on several discs: "2-01", so disc 2 sorts after disc 1 (the player sorts by name).
+      if (key === 'track' && multiDisc && v !== '') v = `${tags.disc || 1}-${v}`;
       return v;
     });
     // Tidy separators left dangling by empty values, e.g. " - Title" when there's no track number.
@@ -106,6 +108,28 @@ export function buildPath(pattern, t) {
   if (!built.length) built.push(sanitizeSegment(stemOf(t.name)));
   built[built.length - 1] += '.' + extOf(t.name);
   return built.join('/');
+}
+
+/**
+ * Whether these tracks (one album) are really on several discs: every one has a disc number, there
+ * are at least two, and they agree on the disc count. Albums mixing editions (some songs "disc 2 of 2",
+ * others "disc 1 of 1" or no disc at all) aren't, so their names don't get disc prefixes.
+ */
+export function isMultiDisc(tracks) {
+  if (!tracks.length || tracks.some((t) => !(t.tags?.disc > 0))) return false;
+  if (new Set(tracks.map((t) => t.tags.disc)).size < 2) return false;
+  return new Set(tracks.map((t) => t.tags.discs).filter((n) => n > 0)).size <= 1;
+}
+
+/** Album keys whose tracks are on more than one disc (see isMultiDisc). */
+export function multiDiscAlbums(tracks) {
+  const byAlbum = new Map();
+  for (const t of tracks) {
+    const k = albumKeyOf(t);
+    if (!byAlbum.has(k)) byAlbum.set(k, []);
+    byAlbum.get(k).push(t);
+  }
+  return new Set([...byAlbum].filter(([, ts]) => isMultiDisc(ts)).map(([k]) => k));
 }
 
 /**
@@ -142,13 +166,14 @@ export function planMoves(tracks, pattern, { unsupportedDir = '_Unsupported', pl
     return out;
   };
 
+  const multi = multiDiscAlbums(tracks);
   const targets = new Map();
   for (const t of sorted) {
     let to;
     if (!playable.has(extOf(t.name))) {
       to = unsupportedDir ? `${sanitizeSegment(unsupportedDir)}/${t.name}` : t.path;
     } else {
-      to = buildPath(pattern, t);
+      to = buildPath(pattern, t, { multiDisc: multi.has(albumKeyOf(t)) });
     }
     const slash = to.lastIndexOf('/');
     if (slash >= 0) to = `${canonicalDir(to.slice(0, slash))}/${to.slice(slash + 1)}`;
@@ -175,7 +200,7 @@ export function planMoves(tracks, pattern, { unsupportedDir = '_Unsupported', pl
   return plan;
 }
 
-const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+const norm = (s) => String(s || '').toLowerCase().replace(/[‘’´`]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim();
 
 /**
  * Find problems the player's users care about. Returns [{ kind, track, message, fix }].
@@ -241,15 +266,44 @@ export function detectIssues(tracks, fw = FIRMWARES.recho) {
   for (const files of byDir.values()) {
     const numbered = files.filter((t) => Number.isFinite(t.tags.track) && t.tags.track > 0);
     if (numbered.length < 2) continue;
+    const disc = (t) => t.tags.disc || 1;
+    // Numbers no rename can fix: two tracks with the same disc and number, or tracks that disagree
+    // on how many discs the album has (songs from different editions). The fix is renumbering.
+    const seen = new Map();
+    let clash = null;
+    for (const t of numbered) {
+      const k = `${disc(t)}-${t.tags.track}`;
+      if (seen.has(k) && norm(seen.get(k).tags.title) === norm(t.tags.title)) continue;   // a duplicate: listed as one
+      if (seen.has(k)) { clash = `Two tracks numbered ${t.tags.track}${disc(t) > 1 ? ` on disc ${disc(t)}` : ''}`; break; }
+      seen.set(k, t);
+    }
+    const totals = new Set(numbered.map((t) => t.tags.discs).filter((n) => n > 0));
+    if (!clash && totals.size > 1) clash = 'Track numbers from different editions';
+    if (clash) {
+      const t = [...numbered].sort((a, b) => naturalCompare(a.name, b.name))[0];
+      issues.push({ kind: 'out-of-order', track: t, path: t.dir || '(top folder)', message: clash,
+        fix: 'Check tags online to number every track from one release', tagCheck: albumKeyOf(t) });
+      continue;
+    }
+    const multiDisc = isMultiDisc(numbered);
     const byName = [...numbered].sort((a, b) => naturalCompare(a.name, b.name));
-    const byNum = [...numbered].sort((a, b) => (a.tags.disc || 1) - (b.tags.disc || 1) || a.tags.track - b.tags.track);
+    const byNum = [...numbered].sort((a, b) => (multiDisc ? disc(a) - disc(b) : 0) || a.tags.track - b.tags.track);
     byName.forEach((t, i) => {
-      if (t !== byNum[i]) {
-        issues.push({ kind: 'out-of-order', track: t, message: 'Plays out of order', fix: `Rename so track ${t.tags.track} sorts in place` });
-      }
+      if (t === byNum[i]) return;
+      const name = orderName(t, multiDisc);
+      if (name === t.name) return;
+      issues.push({ kind: 'out-of-order', track: t, to: t.dir ? `${t.dir}/${name}` : name, message: 'Plays out of order',
+        fix: `Rename to “${name}”` });
     });
   }
   return issues;
+}
+
+/** File name that sorts a track in place: "07 - Title.flac", or "2-07 - Title.flac" on a multi-disc album. */
+export function orderName(t, multiDisc = false) {
+  const num = String(t.tags.track).padStart(2, '0');
+  const title = t.tags.title || stemOf(t.name).replace(/^\d+[\s._-]*/, '');
+  return `${multiDisc ? `${t.tags.disc || 1}-` : ''}${num} - ${sanitizeSegment(title)}.${extOf(t.name)}`;
 }
 
 function qualityRank(t) {

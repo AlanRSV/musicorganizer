@@ -18,6 +18,7 @@ import { findLyrics, previewLines } from './lyrics.js';
 import { findReleases, getRelease, matchTracks, tagChanges, patchFor, isCompilationSingle, normTitle } from './tagcheck.js';
 import { missingFrom, wantedItem, wantedCsv, matchDownloads, targetPath, tagPatch, bestRelease } from './missing.js';
 import { folderFor } from './handles.js';
+import { writeTags } from './tagwrite.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('tag-dialog');
@@ -914,7 +915,7 @@ function openAddDownloads() {
       try {
         const d = await getDir(state.root, dirPath, true);
         try { await d.getFileHandle(name); skipped.push(m.target); continue; } catch { /* not there: good */ }
-        const bytes = await updateBuffer(await m.file.handle.getFile(), tagPatch(m.item));
+        const bytes = await writeTags(await m.file.handle.getFile(), tagPatch(m.item));
         await writeFileData(await d.getFileHandle(name, { create: true }), bytes);
         done.add(m.item.id);
       } catch (e) {
@@ -1187,7 +1188,7 @@ function openTagCheck(album) {
       if (!Object.keys(patch).length || !taggable(c.track)) continue;
       status(`Saving ${c.track.name}…`);
       try {
-        const bytes = await updateBuffer(await c.track.handle.getFile(), patch);
+        const bytes = await writeTags(await c.track.handle.getFile(), patch);
         await writeFileData(c.track.handle, bytes);
         const t = c.track;
         Object.assign(t, await readTrack({ path: t.path, name: t.name, dir: t.dir, handle: t.handle, parent: t.parent }, t.id));
@@ -1483,6 +1484,7 @@ function renderHealth() {
     if (i.kind === 'missing-tags') return `<button class="btn small" data-edit="${i.track.id}">Edit tags</button>`;
     if (i.kind === 'unplayable' && !playable(i.track)) return `<button class="btn small" data-fix="${idx}">Move aside</button>`;
     if (i.kind === 'duplicate') return `<button class="btn small danger" data-fix="${idx}">Delete this copy</button>`;
+    if (i.kind === 'out-of-order' && i.tagCheck) return `<button class="btn small" data-tag-check="${esc(i.tagCheck)}">Check tags online</button>`;
     if (i.kind === 'out-of-order') return `<button class="btn small" data-fix="${idx}">Rename</button>`;
     return '';
   };
@@ -1499,7 +1501,7 @@ function renderHealth() {
       <tbody>${rows.map((i) => {
         const idx = state.issues.indexOf(i);
         return `<tr>
-          <td class="path">${esc(i.track.path)}</td>
+          <td class="path">${esc(i.path || i.track.path)}</td>
           <td><span class="kdot" style="background:${KINDS[i.kind].color}"></span>${esc(i.message)}</td>
           <td class="muted" style="font-size:14px">${esc(i.fix)}</td>
           <td>${action(i, idx)}</td></tr>`;
@@ -1745,12 +1747,9 @@ async function fixIssue(issue) {
       await t.parent.removeEntry(t.name);
       toast(`Deleted ${t.name}`);
     } else if (issue.kind === 'out-of-order') {
-      const num = String(t.tags.track).padStart(2, '0');
-      let base = `${num} - ${sanitizeSegment(t.tags.title || stemOf(t.name).replace(/^\d+[\s._-]*/, ''))}.${extOf(t.name)}`;
-      const to = t.dir ? `${t.dir}/${base}` : base;
-      if (to === t.path) return toast('Already named correctly.');
-      await moveFile(state.root, t, to);
-      toast(`Renamed to ${base}`);
+      if (!issue.to || issue.to === t.path) return toast('Already named correctly.');
+      await moveFile(state.root, t, issue.to);
+      toast(`Renamed to ${issue.to.split('/').pop()}`);
     }
   } catch (e) {
     return toast(`Couldn't fix: ${e.message}`);
@@ -1768,7 +1767,7 @@ async function fixNaming(n) {
     let ok = 0, failed = 0;
     for (const t of tracks) {
       try {
-        await writeFileData(t.handle, await updateBuffer(await t.handle.getFile(), { album: n.target }));
+        await writeFileData(t.handle, await writeTags(await t.handle.getFile(), { album: n.target }));
         Object.assign(t, await readTrack({ path: t.path, name: t.name, dir: t.dir, handle: t.handle, parent: t.parent }, t.id));
         ok++;
       } catch (e) {
@@ -1865,7 +1864,7 @@ function openTagEditor(tracks, albumMode = false) {
       if (!Object.keys(patch).length) continue;
       try {
         const file = await tr.handle.getFile();
-        const bytes = await updateBuffer(file, patch);
+        const bytes = await writeTags(file, patch);
         await writeFileData(tr.handle, bytes);
         Object.assign(tr, await readTrack({ path: tr.path, name: tr.name, dir: tr.dir, handle: tr.handle, parent: tr.parent }, tr.id));
         ok++;

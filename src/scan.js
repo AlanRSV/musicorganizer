@@ -31,6 +31,7 @@ export async function readTrack(entry, id) {
       album: c.album || '',
       track: c.track?.no ?? null,
       disc: c.disk?.no ?? null,
+      discs: c.disk?.of ?? null,
       year: c.year ?? null,
       genre: first(c.genre) || '',
       compilation: !!c.compilation,

@@ -83,7 +83,7 @@ export function matchDownloads(files, items, playable) {
 /** Where a downloaded file goes: the album's folder, named by the Organize pattern's last part. */
 export function targetPath(item, fileName, pattern, dir = item.dir) {
   const t = { name: fileName, tags: { ...item.tags, title: item.song.title, artist: item.song.artist, track: item.song.no, disc: item.song.disc } };
-  const name = buildPath(pattern, t).split('/').pop();
+  const name = buildPath(pattern, t, { multiDisc: item.release?.discs > 1 }).split('/').pop();
   return dir ? `${dir}/${name}` : name;
 }
 
