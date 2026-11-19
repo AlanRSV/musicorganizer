@@ -305,12 +305,12 @@ test('matchTracks + tagChanges: by title (feat. ignored), then number; only diff
   const m = matchTracks(local, rel);
   assert.deepEqual(m.map((x) => x?.no ?? null), [2, 3, null]);
   const c = tagChanges(local, rel, m);
-  assert.deepEqual(c.album.map((f) => [f.field, f.from, f.to]), [['album', 'Channel Orange', 'channel ORANGE']]);
+  assert.deepEqual(c.album.map((f) => [f.field, f.from, f.to]), [['album', 'Channel Orange', 'channel ORANGE'], ['release', 'none', 'this release']]);
   assert.deepEqual(c.tracks[0].changes, []);
   assert.deepEqual(c.tracks[1].changes.map((x) => [x.field, x.to]), [['title', 'Super Rich Kids'], ['artist', 'Frank Ocean feat. Earl Sweatshirt'], ['track', 3]]);
   assert.equal(c.unmatched[0].tags.title, 'Bonus');
-  assert.deepEqual(patchFor(c.tracks[1], c.album, true, rel), { album: 'channel ORANGE', title: 'Super Rich Kids', artist: 'Frank Ocean feat. Earl Sweatshirt', track: { no: 3, of: 3 } });
-  assert.deepEqual(patchFor(c.tracks[1], c.album, false, rel), { album: 'channel ORANGE' });
+  assert.deepEqual(patchFor(c.tracks[1], c.album, true, rel), { album: 'channel ORANGE', musicbrainz_albumid: 'r1', title: 'Super Rich Kids', artist: 'Frank Ocean feat. Earl Sweatshirt', track: { no: 3, of: 3 } });
+  assert.deepEqual(patchFor(c.tracks[1], c.album, false, rel), { album: 'channel ORANGE', musicbrainz_albumid: 'r1' });
   assert.equal(normTitle('Pink Matter (feat. André 3000)'), 'pink matter');
 });
 
@@ -425,4 +425,25 @@ test('tagChanges + patchFor: stale track/disc counts are offered and written', a
   // counts that agree: nothing
   const ok = { ...t, tags: { ...t.tags, tracks: 10, discs: 1 } };
   assert.equal(tagChanges([ok], rel, [rel.tracks[0]]).tracks[0].changes.length, 0);
+});
+
+test('release IDs: mixed ones are flagged, and the tag check writes one for every track', async () => {
+  const { tagChanges, patchFor } = await import('../src/tagcheck.js');
+  const { detectNaming } = await import('../src/naming.js');
+  const tr = (n, mbAlbum) => mk(`M/D/0${n} - S${n}.flac`, { title: `S${n}`, artist: 'M', albumartist: 'M', album: 'D', track: n, mbAlbum }, 200);
+  const tracks = [tr(1, ''), tr(2, 'a'), tr(3, 'b')];
+  const album = groupAlbums(tracks)[0];
+  const n = detectNaming([album]).filter((x) => x.type === 'releases');
+  assert.equal(n.length, 1);
+  assert.match(n[0].message, /3 different releases/);
+  const rel = { id: 'r1', groupId: 'g1', title: 'D', artist: 'M', year: '', discs: 1,
+    tracks: [1, 2, 3].map((no) => ({ disc: 1, no, of: 3, title: `S${no}`, artist: 'M' })) };
+  const ch = tagChanges(album.tracks, rel, album.tracks.map((t) => rel.tracks[t.tags.track - 1]));
+  const f = ch.album.find((c) => c.field === 'release');
+  assert.equal(f.from, '3 different (1 track without)');
+  assert.deepEqual(patchFor(ch.tracks[0], [f], false, rel), { musicbrainz_albumid: 'r1', musicbrainz_releasegroupid: 'g1' });
+  // all on this release already: nothing to change
+  const same = groupAlbums([tr(1, 'r1'), tr(2, 'r1')])[0];
+  assert.equal(detectNaming([same]).filter((x) => x.type === 'releases').length, 0);
+  assert.equal(tagChanges(same.tracks, rel, same.tracks.map((t) => rel.tracks[t.tags.track - 1])).album.length, 0);
 });

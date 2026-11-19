@@ -20,6 +20,7 @@ function release(r, fallbackArtist = '') {
   const media = r.media || [];
   return {
     id: r.id,
+    groupId: rg.id || '',
     title: r.title || '',
     artist: credit(r['artist-credit']) || fallbackArtist,
     date: r.date || '',
@@ -138,6 +139,15 @@ export function tagChanges(tracks, rel, matches) {
   add(album, 'album', 'Album', common(matched, (t) => t.tags.album), rel.title);
   add(album, 'albumartist', 'Album artist', common(matched, (t) => t.tags.albumartist || t.tags.artist), rel.artist);
   add(album, 'year', 'Year', common(matched, (t) => t.tags.year), rel.year ? Number(rel.year) : '');
+  // The release ID is how Navidrome and other servers tell albums apart: tracks with different IDs
+  // (from different editions) show as separate albums, so every track gets this release's.
+  if (rel.id && matched.some((t) => t.tags.mbAlbum !== rel.id)) {
+    const ids = new Set(matched.map((t) => t.tags.mbAlbum || ''));
+    const without = matched.filter((t) => !t.tags.mbAlbum).length;
+    const from = ids.size > 1 ? `${ids.size} different (${without} track${without === 1 ? '' : 's'} without)`.replace(' (0 tracks without)', '')
+      : without ? 'none' : 'another release';
+    album.push({ field: 'release', label: 'Release ID (keeps the album together in Navidrome)', from, to: 'this release' });
+  }
   const out = [];
   tracks.forEach((t, i) => {
     const rt = matches[i];
@@ -167,6 +177,10 @@ export function patchFor(change, albumFields, withTrack, rel) {
     if (f.field === 'album') patch.album = f.to;
     if (f.field === 'albumartist') patch.albumartist = f.to;
     if (f.field === 'year') patch.date = String(f.to);
+    if (f.field === 'release') {
+      patch.musicbrainz_albumid = rel.id;
+      if (rel.groupId) patch.musicbrainz_releasegroupid = rel.groupId;
+    }
   }
   if (withTrack) {
     for (const c of change.changes) {

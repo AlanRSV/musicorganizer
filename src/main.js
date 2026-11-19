@@ -1475,7 +1475,7 @@ function renderHealth() {
   const naming = state.issueFilter === 'all' || state.issueFilter === 'naming' ? state.naming : [];
   const nameAction = (n, idx) => {
     if (n.type === 'split' || n.type === 'edition') return `<button class="btn small" data-name-fix="${idx}">Rename album</button>`;
-    if (n.type === 'compilation') return `<button class="btn small" data-tag-check="${esc(n.album.key)}">Check tags online</button>`;
+    if (n.type === 'compilation' || n.type === 'releases') return `<button class="btn small" data-tag-check="${esc(n.album.key)}">Check tags online</button>`;
     if (n.type === 'unorganized') return `<button class="btn small" data-view="organize">Organize…</button>`;
     if (n.type === 'leftover') return `<button class="btn small danger" data-name-fix="${idx}">Delete folder</button>`;
     return '';

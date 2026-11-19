@@ -36,6 +36,7 @@ export async function readTrack(entry, id) {
       year: c.year ?? null,
       genre: first(c.genre) || '',
       compilation: !!c.compilation,
+      mbAlbum: c.musicbrainz_albumid || '',
     };
     t.hasLyrics = (c.lyrics || []).some((l) => (l.text || '').trim() || l.syncText?.length);
     const f = md.format;

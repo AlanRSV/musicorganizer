@@ -15,6 +15,7 @@ function keeperName(albums) {
  * Naming problems, as [{ type, album?, path, message, fix, target? }]:
  * - split: the same album under two names ("X" and "X (Deluxe Edition)"); target = the name to use
  * - edition: an album name with an edition note ("(Remastered)", "- Single"); target = without it
+ * - releases: tracks tagged with different MusicBrainz releases (servers split the album)
  * - compilation: a few songs tagged with a Various Artists compilation as their album
  * - unorganized: an album whose files aren't where Organize's pattern puts them (`plan` = planMoves)
  * - leftover: a folder with no music in it, only other files (`leftovers` = [{ dir, files }])
@@ -51,6 +52,15 @@ export function detectNaming(albums, { plan = [], leftovers = [] } = {}) {
         message: `Album name has an edition note: “${a.title}”`,
         fix: `Rename to “${clean}” (optional)` });
     }
+  }
+
+  // Tracks tagged with different MusicBrainz releases: servers like Navidrome show one album per release.
+  for (const a of tagged) {
+    const ids = new Set(a.tracks.map((t) => t.tags.mbAlbum || ''));
+    if (ids.size < 2) continue;
+    out.push({ type: 'releases', album: a, path: folderOf(a),
+      message: `Tagged as ${ids.size} different releases (Navidrome shows ${ids.size} albums)`,
+      fix: 'Check tags online to give every track the same release' });
   }
 
   for (const a of tagged) {
