@@ -15,7 +15,7 @@ import { searchAlbums, downloadCover, coverUrls, rankMatches } from './coversear
 import { mountPlayer, playerDebug } from './player.js';
 import { detectNaming, findLeftovers } from './naming.js';
 import { findLyrics, previewLines } from './lyrics.js';
-import { findReleases, getRelease, matchTracks, tagChanges, patchFor, isCompilationSingle, normTitle } from './tagcheck.js';
+import { findReleases, getRelease, matchTracks, tagChanges, patchFor, isCompilationSingle, normTitle, pickRelease, isSure } from './tagcheck.js';
 import { missingFrom, wantedItem, wantedCsv, matchDownloads, targetPath, tagPatch, bestRelease } from './missing.js';
 import { folderFor } from './handles.js';
 import { writeTags } from './tagwrite.js';
@@ -1089,6 +1089,235 @@ function openLyricsDialog(tracks, scope) {
 }
 
 // ----- Check an album's tags against MusicBrainz -----
+
+/**
+ * Write the ticked tag-check changes: [{ album, rel, changes, albumFields, ticked (track ids) }].
+ * Tracks are re-read afterwards. { ok, failed }.
+ */
+async function saveTagChanges(list, status = () => {}) {
+  let ok = 0;
+  const failed = [];
+  for (const { album, rel, changes, albumFields, ticked } of list) {
+    const comp = isCompilationSingle(album);
+    for (const c of changes.tracks) {
+      const patch = patchFor(c, albumFields, ticked.has(String(c.track.id)), rel);
+      if (comp && albumFields.some((f) => f.field === 'album')) patch.compilation = null;   // no longer a compilation track
+      if (!Object.keys(patch).length || !taggable(c.track)) continue;
+      status(`Saving ${c.track.name}…`);
+      try {
+        const bytes = await writeTags(await c.track.handle.getFile(), patch);
+        await writeFileData(c.track.handle, bytes);
+        const t = c.track;
+        Object.assign(t, await readTrack({ path: t.path, name: t.name, dir: t.dir, handle: t.handle, parent: t.parent }, t.id));
+        ok++;
+      } catch (e) {
+        failed.push({ track: c.track.path, error: e.message || String(e) });
+      }
+    }
+  }
+  return { ok, failed };
+}
+
+/** Albums Library health suggests checking online: mixed releases, compilation singles, clashing numbers. */
+function flaggedForTagCheck() {
+  const keys = new Set([
+    ...state.naming.filter((n) => n.type === 'releases' || n.type === 'compilation').map((n) => n.album.key),
+    ...state.issues.filter((i) => i.tagCheck).map((i) => i.tagCheck),
+  ]);
+  return state.albums.filter((a) => keys.has(a.key));
+}
+
+const releaseLabel = (r) => `${r.title} – ${r.artist} · ${[r.year, r.country, r.format, r.trackCount ? `${r.trackCount} tracks` : '', r.type, r.status !== 'Official' ? r.status : ''].filter(Boolean).join(' · ')}`;
+const changeArrow = (c) => `<span class="faint">${esc(c.from === '' ? '(empty)' : c.from)}</span> → <b>${esc(c.to)}</b>`;
+
+// ----- Check tags online for many albums (Library health) -----
+function openBatchTagCheck() {
+  const flagged = flaggedForTagCheck();
+  const all = state.albums.filter((a) => a.key.startsWith('album:') && a.tracks.some(taggable));
+  const ctl = new AbortController();
+  const { signal } = ctl;
+  const fetched = new Map();   // release id -> parsed release
+  const load = async (id) => {
+    if (!fetched.has(id)) fetched.set(id, await getRelease(id, { signal }));
+    return fetched.get(id);
+  };
+  const rows = [];   // { album, el, rel, changes }
+  let running = false, saving = false;
+  const mins = (n) => Math.max(1, Math.round(n * 4 / 60));
+  dialog.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+      <h2 id="tag-dialog-title">Check tags online</h2>
+      <div id="bt-start" style="display:flex;flex-direction:column;gap:10px">
+        <div style="font-size:14px">${flagged.length
+          ? `${flagged.length} album${flagged.length === 1 ? '' : 's'} flagged by Library health: ${flagged.map((a) => esc(a.title)).join(', ')}.`
+          : 'Library health hasn’t flagged any albums to check.'}</div>
+        <label style="flex-direction:row;align-items:center;gap:8px;font-weight:500"><input type="checkbox" id="bt-all"${flagged.length ? '' : ' checked'}>
+          <span>Check every album instead (${all.length}, about ${mins(all.length)} min)</span></label>
+      </div>
+      <div class="faint" id="bt-status" style="font-size:13px"></div>
+      <div class="progress" id="bt-progress" hidden><div style="width:0%"></div></div>
+      <div id="bt-list" style="display:flex;flex-direction:column;gap:10px;max-height:52vh;overflow:auto;min-width:0"></div>
+      <span class="faint" style="font-size:12px">Compared with <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a>, about 4 seconds an album (its limit). Each album's artist and name are sent; nothing else is. <b>Sure</b> matches (same album and artist, nearly every track found) are ticked; check the others, or open a row to untick single changes.</span>
+      <div class="actions">
+        <button type="button" class="btn" id="bt-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="bt-go">Start</button>
+        <button type="button" class="btn primary" id="bt-save" disabled style="display:none">Save tags</button>
+      </div>
+    </div>`;
+  dialog.onclose = () => ctl.abort();
+  dialog.onpaste = null;
+  dialog.classList.add('wide');
+  const $ = (id) => dialog.querySelector(`#${id}`);
+  const status = (s) => { $('bt-status').textContent = s; };
+  const progress = (f) => { $('bt-progress').firstElementChild.style.width = `${Math.round(f * 100)}%`; };
+  const ticked = () => rows.filter((r) => r.changes && r.el.querySelector('.bt-use').checked);
+  const updateSave = () => {
+    const n = ticked().length;
+    $('bt-save').disabled = saving || running || !n;
+    $('bt-save').textContent = n ? `Save tags for ${n} album${n === 1 ? '' : 's'}` : 'Save tags';
+  };
+  const updateCount = () => {
+    const n = $('bt-all').checked ? all.length : flagged.length;
+    $('bt-go').disabled = !n;
+    $('bt-go').textContent = n ? `Check ${n} album${n === 1 ? '' : 's'}` : 'Start';
+  };
+
+  function addRow(album) {
+    const el = document.createElement('div');
+    el.style.cssText = 'display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:start;padding-bottom:10px;border-bottom:1px solid rgba(127,127,127,.2)';
+    el.innerHTML = `
+      <input type="checkbox" class="bt-use" disabled aria-label="Save the changes for ${esc(album.title)}" style="margin-top:3px">
+      <div style="display:flex;flex-direction:column;gap:4px;min-width:0">
+        <b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(album.title)} <span class="faint" style="font-weight:400">· ${esc(album.artist)}</span></b>
+        <span class="bt-note faint" style="font-size:12px">Waiting…</span>
+        <select class="input bt-rel" hidden style="width:100%;box-sizing:border-box;font-size:12px"></select>
+        <div class="bt-body" style="min-width:0"></div>
+      </div>`;
+    el.querySelector('.bt-use').addEventListener('change', updateSave);
+    $('bt-list').appendChild(el);
+    const row = { album, el, rel: null, changes: null };
+    el.querySelector('.bt-rel').addEventListener('change', async (e) => {
+      const note = el.querySelector('.bt-note');
+      note.textContent = 'Loading that release…';
+      try {
+        const rel = await load(e.target.value);
+        show(row, rel, matchTracks(album.tracks, rel).filter(Boolean).length, false);
+      } catch (err) {
+        if (err.name !== 'AbortError') note.textContent = `Couldn't load it: ${err.message}`;
+      }
+    });
+    rows.push(row);
+    return row;
+  }
+
+  function show(row, rel, score, auto) {
+    const { album, el } = row;
+    const changes = tagChanges(album.tracks, rel, matchTracks(album.tracks, rel));
+    row.rel = rel;
+    const trackRows = changes.tracks.filter((c) => c.changes.length);
+    const box = el.querySelector('.bt-use');
+    const note = el.querySelector('.bt-note');
+    const body = el.querySelector('.bt-body');
+    const n = album.tracks.length;
+    const nothing = (html) => {
+      row.changes = null;
+      box.checked = false;
+      box.disabled = true;
+      note.innerHTML = html;
+      body.innerHTML = '';
+      updateSave();
+    };
+    if (!score) return nothing('<b style="color:var(--accent)">No tracks match this release</b> · pick another one below.');
+    if (!changes.album.length && !trackRows.length) return nothing(`<b style="color:var(--ok)">Already matches</b> · ${score} of ${n} tracks on “${esc(rel.title)}”.`);
+    const sure = isSure(album, rel, score);
+    row.changes = changes;
+    box.disabled = false;
+    if (auto) box.checked = sure;
+    const what = [...changes.album.map((c) => c.label.replace(/ \(.*\)$/, '')),
+      trackRows.length ? `${trackRows.length} track${trackRows.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ');
+    note.innerHTML = `${sure ? '<b style="color:var(--ok)">Sure match</b>' : '<b style="color:var(--accent)">Check this one</b>'} · ${score} of ${n} tracks on “${esc(rel.title)}” · changes: ${esc(what)}`;
+    body.innerHTML = `<details><summary class="faint" style="font-size:12px;cursor:pointer">Show the changes</summary>
+      <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;font-size:13px">
+        ${changes.album.map((c, i) => `<label style="flex-direction:row;align-items:center;gap:8px;font-weight:500"><input type="checkbox" class="bt-af" data-i="${i}" checked><span>${esc(c.label)}: ${changeArrow(c)}</span></label>`).join('')}
+        ${trackRows.map((c) => `<label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" class="bt-tr" data-id="${c.track.id}" checked>
+          <span style="min-width:0"><span class="mono faint" style="font-size:12px;word-break:break-all">${esc(c.track.name)}</span><br>${c.changes.map((x) => `${esc(x.label)}: ${changeArrow(x)}`).join('<br>')}</span></label>`).join('')}
+        ${changes.unmatched.length ? `<span class="faint">Not on this release, left alone: ${changes.unmatched.map((t) => esc(t.tags.title || t.name)).join(', ')}.</span>` : ''}
+      </div></details>`;
+    updateSave();
+  }
+
+  async function checkOne(row) {
+    const note = row.el.querySelector('.bt-note');
+    note.textContent = 'Searching…';
+    const cands = await findReleases(row.album, { signal });
+    if (!cands.length) { note.textContent = 'No match on MusicBrainz. Fix the album name, then use Check tags online… on its page.'; return; }
+    const best = await pickRelease(row.album, cands, load, (i, n) => { note.textContent = `Comparing with release ${i + 1} of ${n}…`; });
+    const sel = row.el.querySelector('.bt-rel');
+    sel.innerHTML = cands.map((r) => `<option value="${esc(r.id)}">${esc(releaseLabel(r))}</option>`).join('');
+    sel.value = best.rel.id;
+    sel.hidden = cands.length < 2;
+    show(row, best.rel, best.score, true);
+  }
+
+  async function run(albums) {
+    running = true;
+    $('bt-start').remove();
+    $('bt-go').style.display = 'none';
+    $('bt-save').style.display = '';
+    $('bt-progress').hidden = false;
+    $('bt-cancel').textContent = 'Stop';
+    const list = albums.map(addRow);
+    for (const [i, row] of list.entries()) {
+      if (signal.aborted) break;
+      status(`Checking ${i + 1} of ${list.length}: ${row.album.title}`);
+      row.el.scrollIntoView({ block: 'nearest' });
+      try {
+        await checkOne(row);
+      } catch (e) {
+        if (e.name === 'AbortError') break;
+        row.el.querySelector('.bt-note').textContent = `Search failed: ${e.message}`;
+      }
+      progress((i + 1) / list.length);
+    }
+    running = false;
+    $('bt-cancel').textContent = 'Cancel';
+    for (const r of rows) if (!r.rel && signal.aborted) r.el.querySelector('.bt-note').textContent = 'Not checked (stopped).';
+    const sure = rows.filter((r) => r.changes && r.el.querySelector('.bt-use').checked).length;
+    const check = rows.filter((r) => r.changes && !r.el.querySelector('.bt-use').checked).length;
+    status(`${signal.aborted ? 'Stopped. ' : ''}${sure} sure match${sure === 1 ? '' : 'es'} ticked${check ? `, ${check} to check yourself` : ''}.`);
+    updateSave();
+  }
+
+  $('bt-all').addEventListener('change', updateCount);
+  updateCount();
+  $('bt-go').addEventListener('click', () => {
+    run($('bt-all').checked ? all : flagged).catch((e) => status(`Failed: ${e.message}`));
+  });
+  $('bt-cancel').addEventListener('click', () => {
+    if (running) { ctl.abort(); return; }
+    dialog.close();
+  });
+  $('bt-save').addEventListener('click', async () => {
+    const list = ticked();
+    if (!list.length || !(await needWrite())) return;
+    saving = true;
+    for (const el of dialog.querySelectorAll('button, input, select')) el.disabled = true;
+    const jobs = list.map((r) => ({
+      album: r.album, rel: r.rel, changes: r.changes,
+      albumFields: [...r.el.querySelectorAll('.bt-af:checked')].map((b) => r.changes.album[Number(b.dataset.i)]),
+      ticked: new Set([...r.el.querySelectorAll('.bt-tr:checked')].map((b) => b.dataset.id)),
+    }));
+    const { ok, failed } = await saveTagChanges(jobs, status);
+    dialog.close();
+    recompute();
+    render();
+    toast(`Updated tags in ${ok} file${ok === 1 ? '' : 's'} across ${jobs.length} album${jobs.length === 1 ? '' : 's'}${failed.length ? `, ${failed.length} failed: ${failed[0].error}` : ''}.${ok ? ' Run Organize folders to rename the folders to match.' : ''}`, 8000);
+    if (failed.length) console.error('batch tag check', failed);
+  });
+
+  dialog.showModal();
+}
+
 function openTagCheck(album) {
   const ctl = new AbortController();
   const { signal } = ctl;
@@ -1147,16 +1376,7 @@ function openTagCheck(album) {
     if (!cands.length) return status(comp ? 'No original release found for this song on MusicBrainz.' : 'No match on MusicBrainz. Check the album name and artist, then try again.');
     const label = (r) => `${r.title} – ${r.artist} · ${[r.year, r.country, r.format, r.trackCount ? `${r.trackCount} tracks` : '', r.type, r.status !== 'Official' ? r.status : ''].filter(Boolean).join(' · ')}`;
     $('tc-rel').innerHTML = cands.map((r) => `<option value="${esc(r.id)}">${esc(label(r))}</option>`).join('');
-    // Try the first few and keep the one most of the tracks match (an album has many editions).
-    let best = null, bestScore = -1;
-    const tries = comp ? cands.slice(0, 1) : cands.filter((r) => !r.trackCount || r.trackCount >= album.tracks.length).slice(0, 3);
-    for (const [i, r] of (tries.length ? tries : cands.slice(0, 1)).entries()) {
-      status(`Comparing with release ${i + 1} of ${Math.max(tries.length, 1)}…`);
-      const rel = await load(r.id);
-      const score = matchTracks(album.tracks, rel).filter(Boolean).length;
-      if (score > bestScore) { best = rel; bestScore = score; }
-      if (score === album.tracks.length) break;
-    }
+    const best = (await pickRelease(album, cands, load, (i, n) => status(`Comparing with release ${i + 1} of ${n}…`))).rel;
     $('tc-rel').value = best.id;
     $('tc-pick').hidden = false;
     status(`${cands.length} release${cands.length === 1 ? '' : 's'} found; showing the closest. Pick another edition if it isn't yours.`);
@@ -1180,23 +1400,7 @@ function openTagCheck(album) {
     const ticked = new Set([...dialog.querySelectorAll('.tc-tr:checked')].map((el) => el.dataset.id));
     ctl.abort();
     for (const el of dialog.querySelectorAll('button, input, select')) el.disabled = true;
-    let ok = 0;
-    const failed = [];
-    for (const c of changes.tracks) {
-      const patch = patchFor(c, albumFields, ticked.has(String(c.track.id)), rel);
-      if (comp && albumFields.some((f) => f.field === 'album')) patch.compilation = null;   // no longer a compilation track
-      if (!Object.keys(patch).length || !taggable(c.track)) continue;
-      status(`Saving ${c.track.name}…`);
-      try {
-        const bytes = await writeTags(await c.track.handle.getFile(), patch);
-        await writeFileData(c.track.handle, bytes);
-        const t = c.track;
-        Object.assign(t, await readTrack({ path: t.path, name: t.name, dir: t.dir, handle: t.handle, parent: t.parent }, t.id));
-        ok++;
-      } catch (e) {
-        failed.push({ track: c.track.path, error: e.message || String(e) });
-      }
-    }
+    const { ok, failed } = await saveTagChanges([{ album, rel, changes, albumFields, ticked }], status);
     dialog.close();
     const first = album.tracks[0];
     recompute();
@@ -1490,7 +1694,8 @@ function renderHealth() {
   };
   return `
     <div class="head"><div><h1>Library health</h1>
-      <div class="sub">${total ? `${total} thing${total === 1 ? '' : 's'} to look at.` : 'No problems found.'}</div></div></div>
+      <div class="sub">${total ? `${total} thing${total === 1 ? '' : 's'} to look at.` : 'No problems found.'}</div></div>
+      <div class="tools"><button class="btn" data-action="batch-tags">Check tags online${flaggedForTagCheck().length ? ` (${flaggedForTagCheck().length})` : '…'}</button></div></div>
     <div class="stats">${Object.entries(KINDS).map(([k, v]) => `
       <button class="stat" data-issue-filter="${k}" aria-pressed="${state.issueFilter === k}">
         <div class="n" style="color:${v.color}">${counts[k] || 0}</div><div class="l">${v.label}</div><div class="s">${v.sub}</div>
@@ -1619,6 +1824,7 @@ app.addEventListener('click', async (e) => {
   }
   if (d.action === 'find-covers') return openBatchCoverDialog();
   if (d.action === 'find-lyrics') return openLyricsDialog(state.tracks, 'all songs');
+  if (d.action === 'batch-tags') return openBatchTagCheck();
   if (d.action === 'find-missing') return openMissingDialog(state.albums, 'all albums');
   if (d.action === 'add-downloads') return openAddDownloads();
   if (d.missingAlbum) {

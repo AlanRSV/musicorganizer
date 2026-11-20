@@ -447,3 +447,32 @@ test('release IDs: mixed ones are flagged, and the tag check writes one for ever
   assert.equal(detectNaming([same]).filter((x) => x.type === 'releases').length, 0);
   assert.equal(tagChanges(same.tracks, rel, same.tracks.map((t) => rel.tracks[t.tags.track - 1])).album.length, 0);
 });
+
+test('pickRelease + isSure: the edition most tracks match; sure only when name, artist and tracks agree', async () => {
+  const { pickRelease, isSure } = await import('../src/tagcheck.js');
+  const album = groupAlbums([1, 2, 3].map((n) => mk(`C/I/0${n}.flac`, { title: `S${n}`, artist: 'Clairo', albumartist: 'Clairo', album: 'Immunity (Deluxe)', track: n }, 200)))[0];
+  const rel = (id, titles, title = 'Immunity', artist = 'Clairo') => ({ id, title, artist, discs: 1, tracks: titles.map((t, i) => ({ disc: 1, no: i + 1, of: titles.length, title: t, artist })) });
+  const rels = { a: rel('a', ['S1', 'X', 'Y']), b: rel('b', ['S1', 'S2', 'S3', 'Bonus']), c: rel('c', ['S1', 'S2', 'S3']) };
+  const loaded = [];
+  const best = await pickRelease(album, [{ id: 'a', trackCount: 3 }, { id: 'b', trackCount: 4 }, { id: 'c', trackCount: 3 }, { id: 'd', trackCount: 2 }], async (id) => { loaded.push(id); return rels[id]; });
+  assert.equal(best.rel.id, 'b');
+  assert.equal(best.score, 3);
+  assert.deepEqual(loaded, ['a', 'b']);   // stops once every track matches
+  assert.equal(isSure(album, rels.b, 3), true);                                  // "(Deluxe)" ignored
+  assert.equal(isSure(album, rel('x', ['S1', 'S2', 'S3'], 'Immunity', 'Someone'), 3), false);   // other artist
+  assert.equal(isSure(album, rel('y', ['S1', 'S2', 'S3'], 'Sling'), 3), false);                 // other album
+  assert.equal(isSure(album, rels.a, 1), false);                                  // too few tracks
+});
+
+test('parseRecordingReleases: live and other versions are skipped unless the song is one', () => {
+  const rg = (types = []) => ({ 'primary-type': 'Album', 'secondary-types': types });
+  const json = { recordings: [
+    { score: 100, title: 'Brown Eyed Girl', disambiguation: 'live, 1973', 'artist-credit': [{ name: 'Van Morrison' }],
+      releases: [{ id: 'live1', title: 'It’s Too Late to Stop Now', date: '1974', status: 'Official', 'release-group': rg(['Live']) }] },
+    { score: 100, title: 'Brown Eyed Girl', 'artist-credit': [{ name: 'Van Morrison' }],
+      releases: [{ id: 'live2', title: 'Live Hits', date: '1960', status: 'Official', 'release-group': rg(['Live']) },
+        { id: 'orig', title: 'Blowin’ Your Mind!', date: '1967', status: 'Official', 'release-group': rg() }] },
+  ] };
+  assert.deepEqual(parseRecordingReleases(json, 70, 'Brown Eyed Girl').map((r) => r.id), ['orig']);
+  assert.deepEqual(parseRecordingReleases(json, 70, 'Brown Eyed Girl (Live)').map((r) => r.id), ['live2', 'orig', 'live1']);
+});

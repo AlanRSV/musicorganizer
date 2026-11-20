@@ -2,13 +2,14 @@
 // track on it, and list the tags that differ. Nothing is written here; main.js shows the changes and
 // writes the ones the user ticks. The pure parts are tested in test/rechord.test.js.
 
-import { mbFetch, searchQuery, normName } from './coversearch.js';
+import { mbFetch, searchQuery, normName, cleanAlbum } from './coversearch.js';
 import { VARIOUS } from './naming.js';
 
 const WS = 'https://musicbrainz.org/ws/2/';
 const credit = (ac) => (ac || []).map((a) => (a.name || a.artist?.name || '') + (a.joinphrase || '')).join('');
 const typeOf = (rg) => [rg?.['primary-type'], ...(rg?.['secondary-types'] || [])].filter(Boolean).join(' · ');
 const TYPE_ORDER = { Album: 0, EP: 1, Single: 2 };
+const OTHER_VERSION = /\b(live|remix|dj-mix|demo|karaoke|instrumental|acoustic)\b/i;
 
 /** A few songs tagged with a Various Artists compilation: look them up by song, not by album. */
 export function isCompilationSingle(album) {
@@ -47,13 +48,15 @@ export function parseReleases(json, minScore = 60) {
  * The releases a song is on, from a recording search: compilations and Various Artists releases
  * left out, official ones first, then oldest first (the original release), albums before EPs/singles.
  */
-export function parseRecordingReleases(json, minScore = 70) {
+export function parseRecordingReleases(json, minScore = 70, title = '') {
   const seen = new Map();
+  // Other versions of the song (live, remix, demo…) aren't where it first came out, unless asked for.
+  const other = (s) => OTHER_VERSION.test(s || '') && !OTHER_VERSION.test(title);
   for (const rec of json?.recordings || []) {
-    if ((rec.score ?? 0) < minScore) continue;
+    if ((rec.score ?? 0) < minScore || other(rec.disambiguation) || other(rec.title)) continue;
     for (const r of rec.releases || []) {
       const x = release(r, credit(rec['artist-credit']));
-      if (x.compilation || VARIOUS.test(x.artist.trim()) || seen.has(x.id)) continue;
+      if (x.compilation || other(x.type) || VARIOUS.test(x.artist.trim()) || seen.has(x.id)) continue;
       seen.set(x.id, x);
     }
   }
@@ -197,6 +200,38 @@ export function patchFor(change, albumFields, withTrack, rel) {
   return patch;
 }
 
+/**
+ * Of the candidate releases, the one most of the album's tracks match: tries up to three (an album
+ * has many editions), loading each with `load(id)`. `step(i, n)` reports progress. { rel, score } or null.
+ */
+export async function pickRelease(album, cands, load, step = () => {}) {
+  const comp = isCompilationSingle(album);
+  let tries = comp ? cands.slice(0, 1) : cands.filter((r) => !r.trackCount || r.trackCount >= album.tracks.length).slice(0, 3);
+  if (!tries.length) tries = cands.slice(0, 1);
+  let best = null;
+  for (const [i, r] of tries.entries()) {
+    step(i, tries.length);
+    const rel = await load(r.id);
+    const score = matchTracks(album.tracks, rel).filter(Boolean).length;
+    if (!best || score > best.score) best = { rel, score };
+    if (score === album.tracks.length) break;
+  }
+  return best;
+}
+
+const sameName = (a, b) => !!a && !!b && normName(a) === normName(b);
+
+/**
+ * Whether a release is surely this album: the same artist, nearly every track matched, and the same
+ * album name (for a song tagged with a compilation: the song is on it and the artist is the song's).
+ */
+export function isSure(album, rel, score) {
+  const n = album.tracks.length;
+  if (!score || score < Math.max(1, Math.ceil(n * 0.8))) return false;
+  if (isCompilationSingle(album)) return album.tracks.some((t) => sameName(t.tags.artist, rel.artist));
+  return sameName(album.artist, rel.artist) && sameName(cleanAlbum(album.title), cleanAlbum(rel.title));
+}
+
 // ---- network (browser) ----
 
 /** Candidate releases for an album: by album name, else (and for compilation singles) by its first song. */
@@ -215,7 +250,7 @@ export async function findReleases(album, { signal } = {}) {
     const t = album.tracks.find((x) => x.tags.title) || album.tracks[0];
     if (!t?.tags.title) return [];
     const q = searchQuery(t.tags.artist, t.tags.title, false, 'recording');
-    found = parseRecordingReleases(await mbFetch(`${WS}recording/?fmt=json&limit=10&query=${encodeURIComponent(q)}`, signal));
+    found = parseRecordingReleases(await mbFetch(`${WS}recording/?fmt=json&limit=25&query=${encodeURIComponent(q)}`, signal), 70, t.tags.title);
   }
   return found;
 }
