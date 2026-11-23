@@ -63,3 +63,21 @@ npm test         # logic tests
 - With RECHO, only the internal storage shows up over USB. Use a card reader to organize the microSD card. ReChord shows both.
 - The Player preview imitates RECHO's screens. For ReChord, use its simulator, which runs the real firmware code.
 - Moving files can reset RECHO's resume position.
+
+## Credits
+
+- **Firmware:** [RECHO](https://recho.atzkey.workers.dev) by its developers (closed source; the Player
+  preview imitates its screens, from the screenshots on its site; please support them:
+  <https://ko-fi.com/miauk>), and [ReChord](https://github.com/AlanRSV/ReChord), started by Bruno
+  Moraga ([brnomt/ReChord](https://github.com/brnomt/ReChord)) and written by dragarok
+  ([dragarok/ReChord](https://github.com/dragarok/ReChord)), with the 8 GB port and later features in
+  AlanRSV/ReChord.
+- **Code:** [music-metadata](https://github.com/Borewit/music-metadata) by Borewit (MIT) reads and
+  writes the tags; [Vite](https://vite.dev) (MIT) builds the app; [serve](https://github.com/vercel/serve)
+  (MIT) serves it on Railway.
+- **Data, fetched only when you ask:** [MusicBrainz](https://musicbrainz.org) (releases, tracklists,
+  release IDs), the [Cover Art Archive](https://coverartarchive.org) (covers), [LRCLIB](https://lrclib.net)
+  (lyrics). [exportify.app](https://exportify.app/) makes the Spotify playlist CSVs it imports;
+  [Nicotine+](https://nicotine-plus.org) downloads the missing songs through the plugin here.
+- ReplayGain follows the ReplayGain 2.0 specification and ITU-R BS.1770 / EBU R128 loudness.
+- Written with Claude (Anthropic), as the commits' co-author lines say.
