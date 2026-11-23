@@ -81,3 +81,9 @@ npm test         # logic tests
   [Nicotine+](https://nicotine-plus.org) downloads the missing songs through the plugin here.
 - ReplayGain follows the ReplayGain 2.0 specification and ITU-R BS.1770 / EBU R128 loudness.
 - Written with Claude (Anthropic), as the commits' co-author lines say.
+
+## License
+
+MIT: see [LICENSE](LICENSE). The Nicotine+ plugin in [nicotine-plugin/](nicotine-plugin/) is GPL-3.0-or-later
+(it runs inside Nicotine+, which is GPL), as its files say. The libraries keep their own licenses
+(MIT, listed under Credits).
