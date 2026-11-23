@@ -30,6 +30,7 @@ changed on your own computer and are never uploaded.
 - **Playlists:** import a Spotify playlist (CSV from [exportify.app](https://exportify.app/)) or a pasted `Artist - Title` list, see which songs are already in the folder, download the missing ones as a CSV (ready for the Nicotine+ plugin), and save an `.m3u` playlist file. RECHO: saved beside the music. ReChord: saved in `RECHORD/` with paths from there (`../Artist/Album/...`), within ReChord's limits (file names under 32 bytes, 20 lists including favourites, 2,048 songs, 299-byte lines).
 - **Now Playing covers (ReChord):** ReChord shows an album's cover from a 56×56 `cover56.rgb` file in its folder. Organize → **Make missing covers** makes them from the folder's cover image (`cover`/`folder`/`front`/`album` `.jpg`/`.png`) or the tracks' embedded art, in the browser. When Organize moves an album, its cover goes with it; albums that are split up get new ones.
 - **Player settings:** view and edit `RECHO.CFG` or `RECHORD.CFG` when the player's root is opened.
+- **Boot splash (ReChord):** on Player settings, drop, paste or pick a picture; it's shown as the player will show it (320 × 170, its 16-bit colour), filled (cropped to the screen) or fitted (black bars), and saved as `RECHORD/SPLASH.RGB`. ReChord shows it while it starts; **Remove splash** goes back to its text splash.
 
 ## Nicotine+ plugin
 

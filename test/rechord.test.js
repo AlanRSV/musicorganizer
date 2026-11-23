@@ -476,3 +476,30 @@ test('parseRecordingReleases: live and other versions are skipped unless the son
   assert.deepEqual(parseRecordingReleases(json, 70, 'Brown Eyed Girl').map((r) => r.id), ['orig']);
   assert.deepEqual(parseRecordingReleases(json, 70, 'Brown Eyed Girl (Live)').map((r) => r.id), ['live2', 'orig', 'live1']);
 });
+
+test('boot splash: fill crops to the screen, fit letterboxes; RGB565 round trip', async () => {
+  const { splashRects, rgb565ToRgba, SPLASH_W, SPLASH_H, SPLASH_BYTES } = await import('../src/splash.js');
+  const { packRgb565 } = await import('../src/covers.js');
+  assert.equal(SPLASH_BYTES, 108800);
+  // a wide picture (2000 x 500): fill crops the sides, fit gets bars top and bottom
+  let r = splashRects(2000, 500, 'fill');
+  assert.deepEqual([r.sy, r.sh, r.dw, r.dh], [0, 500, SPLASH_W, SPLASH_H]);
+  assert.equal(r.sw, Math.round(500 * SPLASH_W / SPLASH_H));
+  assert.equal(r.sx, Math.floor((2000 - r.sw) / 2));
+  r = splashRects(2000, 500, 'fit');
+  assert.deepEqual([r.sx, r.sy, r.sw, r.sh, r.dw, r.dh], [0, 0, 2000, 500, 320, 80]);
+  assert.equal(r.dy, 45);
+  // a tall one (1000 x 2000): fill crops top and bottom, fit gets bars at the sides
+  r = splashRects(1000, 2000, 'fill');
+  assert.deepEqual([r.sx, r.sw], [0, 1000]);
+  assert.equal(r.sh, Math.round(1000 * SPLASH_H / SPLASH_W));
+  r = splashRects(1000, 2000, 'fit');
+  assert.deepEqual([r.dw, r.dh, r.dy], [85, 170, 0]);
+  // exactly the screen's shape: nothing cropped either way
+  assert.deepEqual(splashRects(640, 340, 'fill'), { sx: 0, sy: 0, sw: 640, sh: 340, dx: 0, dy: 0, dw: 320, dh: 170 });
+  // colours: pure ones survive the 16-bit trip exactly, others within a step
+  const rgba = new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255, 123, 45, 200, 255]);
+  const back = rgb565ToRgba(packRgb565(rgba));
+  assert.deepEqual([...back.slice(0, 20)], [...rgba.slice(0, 20)]);
+  for (let i = 20; i < 23; i++) assert.ok(Math.abs(back[i] - rgba[i]) <= 8);
+});

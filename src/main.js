@@ -19,6 +19,7 @@ import { findReleases, getRelease, matchTracks, tagChanges, patchFor, isCompilat
 import { missingFrom, wantedItem, wantedCsv, matchDownloads, targetPath, tagPatch, bestRelease } from './missing.js';
 import { folderFor } from './handles.js';
 import { writeTags } from './tagwrite.js';
+import { SPLASH_W, SPLASH_H, SPLASH_BYTES, SPLASH_DIR, SPLASH_NAME, rgb565ToRgba, renderSplash } from './splash.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('tag-dialog');
@@ -1730,11 +1731,159 @@ function renderSettings() {
     ${state.cfg != null
       ? `<label class="sr-only" for="cfg">${state.fw.cfg} contents</label><textarea class="input" id="cfg" spellcheck="false">${esc(state.cfg)}</textarea>
          <p class="faint" style="margin:0;font-size:13px">A visual EQ editor comes next, once we’ve seen a real ${state.fw.cfg} from your player.</p>`
-      : `<div class="card empty">No <span class="mono">${state.fw.cfg}</span> in this folder. That’s expected for a test folder; it appears when you open the player itself.</div>`}`;
+      : `<div class="card empty">No <span class="mono">${state.fw.cfg}</span> in this folder. That’s expected for a test folder; it appears when you open the player itself.</div>`}
+    ${state.fw.id === 'rechord' && state.root ? renderSplashCard() : ''}`;
+}
+
+// ----- ReChord's boot splash (src/splash.js) -----
+let splashPick = null;           // { file, mode, bytes, width, height }: a picture chosen, not saved yet
+let splashMode = 'fill';         // fill (crop to the screen) or fit (black bars)
+
+function renderSplashCard() {
+  const mode = splashMode;
+  return `
+    <div class="card" style="display:flex;flex-direction:column;gap:12px">
+      <div><b>Boot splash</b>
+        <div class="faint" style="font-size:13px">A picture ReChord shows while it starts (until about 0.4 s after you switch it on).
+          Saved as <span class="mono">${SPLASH_DIR}/${SPLASH_NAME}</span> on the player; without it ReChord shows its name and build date.</div></div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start">
+        <div style="display:flex;flex-direction:column;gap:6px;min-width:0">
+          <span class="faint" style="font-size:12px" id="sp-label">On the player now</span>
+          <canvas id="sp-canvas" width="${SPLASH_W}" height="${SPLASH_H}" style="width:${SPLASH_W}px;max-width:100%;border-radius:8px;background:#000" aria-label="Boot splash preview"></canvas>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:10px;min-width:220px;flex:1">
+          <div id="sp-drop" tabindex="0" style="border:2px dashed var(--line, #555);border-radius:12px;padding:14px;cursor:pointer">
+            <b>Drop a picture here, paste one (Ctrl+V), or click to choose</b>
+            <div class="faint" style="font-size:13px">Any size: JPEG, PNG or WebP. The preview shows it as the player will (its 16-bit colour).</div>
+          </div>
+          <input type="file" id="sp-file" accept="image/*" hidden>
+          <div class="chips">
+            <button type="button" class="chip" data-sp-mode="fill" aria-pressed="${mode === 'fill'}">Fill (crop to the screen)</button>
+            <button type="button" class="chip" data-sp-mode="fit" aria-pressed="${mode === 'fit'}">Fit (black bars)</button>
+          </div>
+          <div class="faint" id="sp-status" style="font-size:13px;min-height:1em"></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn primary" id="sp-save" disabled>Save to player</button>
+            <button type="button" class="btn danger" id="sp-remove" style="display:none">Remove splash</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function setupSplash() {
+  document.onpaste = null;
+  const cv = document.getElementById('sp-canvas');
+  if (!cv) return;
+  const $ = (id) => document.getElementById(id);
+  const status = (t) => { $('sp-status').textContent = t; };
+  const show = (bytes) => cv.getContext('2d').putImageData(new ImageData(rgb565ToRgba(bytes), SPLASH_W, SPLASH_H), 0, 0);
+  const textSplash = () => {     // what ReChord shows without a picture
+    const g = cv.getContext('2d');
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, SPLASH_W, SPLASH_H);
+    g.textAlign = 'center';
+    g.fillStyle = '#fff';
+    g.font = '600 28px "Noto Sans", system-ui, sans-serif';
+    g.fillText('RECHORD', SPLASH_W / 2, 92);
+    g.fillStyle = '#848284';
+    g.font = '13px "Noto Sans", system-ui, sans-serif';
+    g.fillText('(build date)', SPLASH_W / 2, 118);
+  };
+  const preview = () => {
+    show(splashPick.bytes);
+    $('sp-label').textContent = 'Preview (not saved yet)';
+    $('sp-save').disabled = false;
+    status(`${splashPick.width} × ${splashPick.height}${splashPick.mode === 'fill' &&
+      Math.abs(splashPick.width / splashPick.height - SPLASH_W / SPLASH_H) > 0.01 ? ', cropped to the screen' : ''}.`);
+  };
+
+  // what the player has now
+  let onPlayer = false;
+  try {
+    const d = await getDir(state.root, SPLASH_DIR);
+    const f = await (await d.getFileHandle(SPLASH_NAME)).getFile();
+    onPlayer = true;
+    if (f.size === SPLASH_BYTES) {
+      if (!splashPick) show(new Uint8Array(await f.arrayBuffer()));
+    } else {
+      if (!splashPick) textSplash();
+      status(`${SPLASH_NAME} is ${f.size.toLocaleString()} bytes, not ${SPLASH_BYTES.toLocaleString()}: the player ignores it.`);
+    }
+  } catch {
+    if (!splashPick) {
+      textSplash();
+      $('sp-label').textContent = 'On the player now (no picture: the text splash)';
+    }
+  }
+  $('sp-remove').style.display = onPlayer ? '' : 'none';   // (.btn overrides [hidden])
+  if (splashPick) preview();
+
+  async function take(file, mode = splashMode) {
+    if (!file) return;
+    if (file.type && !file.type.startsWith('image/')) return status('That isn’t an image.');
+    status('Reading the picture…');
+    try {
+      splashPick = { file, mode, ...(await renderSplash(file, mode)) };
+    } catch {
+      return status('Couldn’t read that picture. Try a JPEG or PNG.');
+    }
+    preview();
+  }
+  const drop = $('sp-drop');
+  drop.addEventListener('click', () => $('sp-file').click());
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('sp-file').click(); } });
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.style.borderColor = 'var(--accent)'; });
+  drop.addEventListener('dragleave', () => { drop.style.borderColor = ''; });
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.style.borderColor = ''; take(e.dataTransfer?.files?.[0]); });
+  $('sp-file').addEventListener('change', (e) => take(e.target.files?.[0]));
+  document.onpaste = (e) => {
+    if (dialog.open) return;
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.kind === 'file' && i.type.startsWith('image/'));
+    if (item) { e.preventDefault(); take(item.getAsFile()); }
+  };
+  for (const b of document.querySelectorAll('[data-sp-mode]')) {
+    b.addEventListener('click', () => {
+      for (const o of document.querySelectorAll('[data-sp-mode]')) o.setAttribute('aria-pressed', String(o === b));
+      splashMode = b.dataset.spMode;
+      if (splashPick) take(splashPick.file, splashMode);
+    });
+  }
+  $('sp-save').addEventListener('click', async () => {
+    if (!splashPick || !(await needWrite())) return;
+    $('sp-save').disabled = true;
+    try {
+      const d = await getDir(state.root, SPLASH_DIR, true);
+      await writeFileData(await d.getFileHandle(SPLASH_NAME, { create: true }), splashPick.bytes);
+    } catch (e) {
+      $('sp-save').disabled = false;
+      return status(`Couldn’t save it: ${e.message}`);
+    }
+    splashPick = null;
+    $('sp-label').textContent = 'On the player now';
+    $('sp-remove').style.display = '';
+    status('Saved. ReChord shows it the next time it starts.');
+  });
+  $('sp-remove').addEventListener('click', async () => {
+    if (!confirm(`Remove ${SPLASH_DIR}/${SPLASH_NAME} from the player? ReChord goes back to its text splash.`)) return;
+    if (!(await needWrite())) return;
+    try {
+      await (await getDir(state.root, SPLASH_DIR)).removeEntry(SPLASH_NAME);
+    } catch (e) {
+      return status(`Couldn’t remove it: ${e.message}`);
+    }
+    splashPick = null;
+    textSplash();
+    $('sp-label').textContent = 'On the player now (no picture: the text splash)';
+    $('sp-remove').style.display = 'none';
+    $('sp-save').disabled = true;
+    status('Removed.');
+  });
 }
 
 // ---------- after render: events that need elements ----------
 function afterRender() {
+  setupSplash();
   const q = document.getElementById('q');
   if (q) {
     q.addEventListener('input', () => {
