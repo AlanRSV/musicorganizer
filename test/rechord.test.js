@@ -503,3 +503,9 @@ test('boot splash: fill crops to the screen, fit letterboxes; RGB565 round trip'
   assert.deepEqual([...back.slice(0, 20)], [...rgba.slice(0, 20)]);
   for (let i = 20; i < 23; i++) assert.ok(Math.abs(back[i] - rgba[i]) <= 8);
 });
+
+test('player clock: TIME.TXT holds the local time ReChord reads', async () => {
+  const { timeFileText, TIME_DIR, TIME_NAME } = await import('../src/playerclock.js');
+  assert.equal(timeFileText(new Date(2026, 10, 23, 7, 5, 9)), '2026-11-23 07:05:09\r\n');
+  assert.equal(`${TIME_DIR}/${TIME_NAME}`, 'RECHORD/TIME.TXT');
+});

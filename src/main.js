@@ -21,6 +21,7 @@ import { folderFor } from './handles.js';
 import { writeTags } from './tagwrite.js';
 import { measure, replayGainPatches, decodeRate } from './loudness.js';
 import { SPLASH_W, SPLASH_H, SPLASH_BYTES, SPLASH_DIR, SPLASH_NAME, rgb565ToRgba, renderSplash } from './splash.js';
+import { TIME_DIR, TIME_NAME, timeFileText } from './playerclock.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('tag-dialog');
@@ -1883,7 +1884,31 @@ function renderSettings() {
       ? `<label class="sr-only" for="cfg">${state.fw.cfg} contents</label><textarea class="input" id="cfg" spellcheck="false">${esc(state.cfg)}</textarea>
          <p class="faint" style="margin:0;font-size:13px">A visual EQ editor comes next, once we’ve seen a real ${state.fw.cfg} from your player.</p>`
       : `<div class="card empty">No <span class="mono">${state.fw.cfg}</span> in this folder. That’s expected for a test folder; it appears when you open the player itself.</div>`}
-    ${state.fw.id === 'rechord' && state.root ? renderSplashCard() : ''}`;
+    ${state.fw.id === 'rechord' && state.root ? renderClockCard() + renderSplashCard() : ''}`;
+}
+
+// ----- ReChord's clock (src/playerclock.js) -----
+function renderClockCard() {
+  return `
+    <div class="card" style="display:flex;flex-direction:column;gap:10px">
+      <div><b>Player clock</b>
+        <div class="faint" style="font-size:13px">ReChord shows the time in its header (Settings › Display › Clock: 12-hour, 24-hour or off).
+          This puts this computer's time on the player; eject it right after, and it sets its clock as it leaves USB mode.
+          The clock keeps running while the player is off.</div></div>
+      <div><button type="button" class="btn primary" data-action="set-clock">Set the player's clock to ${esc(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</button></div>
+    </div>`;
+}
+
+async function setPlayerClock() {
+  if (!(await needWrite())) return;
+  try {
+    const d = await getDir(state.root, TIME_DIR, true);
+    const now = new Date();
+    await writeFileData(await d.getFileHandle(TIME_NAME, { create: true }), timeFileText(now));
+    toast(`Time saved (${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}). Eject the player now: it sets its clock as it leaves USB mode.`, 7000);
+  } catch (e) {
+    toast(`Couldn't write ${TIME_DIR}/${TIME_NAME}: ${e.message}`);
+  }
 }
 
 // ----- ReChord's boot splash (src/splash.js) -----
@@ -2126,6 +2151,7 @@ app.addEventListener('click', async (e) => {
   if (d.action === 'find-lyrics') return openLyricsDialog(state.tracks, 'all songs');
   if (d.action === 'batch-tags') return openBatchTagCheck();
   if (d.action === 'replaygain') return openReplayGainDialog(state.albums, 'all albums');
+  if (d.action === 'set-clock') return setPlayerClock();
   if (d.rgAlbum) {
     const a = state.albums.find((x) => x.key === d.rgAlbum);
     return a && openReplayGainDialog([a], a.title);
