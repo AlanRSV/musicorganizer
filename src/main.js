@@ -19,6 +19,7 @@ import { findReleases, getRelease, matchTracks, tagChanges, patchFor, isCompilat
 import { missingFrom, wantedItem, wantedCsv, matchDownloads, targetPath, tagPatch, bestRelease } from './missing.js';
 import { folderFor } from './handles.js';
 import { writeTags } from './tagwrite.js';
+import { measure, replayGainPatches, decodeRate } from './loudness.js';
 import { SPLASH_W, SPLASH_H, SPLASH_BYTES, SPLASH_DIR, SPLASH_NAME, rgb565ToRgba, renderSplash } from './splash.js';
 
 const app = document.getElementById('app');
@@ -329,6 +330,7 @@ function renderAlbumDetail() {
       <button class="btn" data-set-cover="${esc(a.key)}">${covers.get(a.key) ? 'Change cover…' : 'Set cover…'}</button>
       <button class="btn" data-tag-check="${esc(a.key)}">Check tags online…</button>
       <button class="btn" data-lyrics-album="${esc(a.key)}">Find lyrics…</button>
+      <button class="btn" data-rg-album="${esc(a.key)}">ReplayGain…</button>
       <button class="btn" data-missing-album="${esc(a.key)}">Find missing songs…</button>
     </div>`;
 }
@@ -1089,6 +1091,154 @@ function openLyricsDialog(tracks, scope) {
   dialog.showModal();
 }
 
+// ----- ReplayGain: measure loudness, write the tags (ReChord's Settings > Playback > ReplayGain) -----
+const isRealAlbum = (a) => a.key.startsWith('album:');
+/** Songs of an album that ReplayGain would tag; the album needs measuring when one lacks its tags. */
+const rgSongs = (a) => a.tracks.filter(taggable);
+const rgNeeded = (a) => rgSongs(a).some((t) => !t.rg?.track || (isRealAlbum(a) && !t.rg?.album));
+const albumsNeedingRg = () => state.albums.filter(rgNeeded);
+
+/** A song's channels, decoded by the browser at decodeRate(); null when the browser can't decode it. */
+async function decodeSong(t) {
+  const data = await (await t.handle.getFile()).arrayBuffer();
+  const ctx = new OfflineAudioContext({ numberOfChannels: 1, length: 1, sampleRate: decodeRate(t.format.sampleRate) });
+  try {
+    const buf = await ctx.decodeAudioData(data);
+    return { channels: Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c)), rate: buf.sampleRate };
+  } catch {
+    return null;
+  }
+}
+
+function openReplayGainDialog(albums, scope) {
+  albums = albums.filter((a) => rgSongs(a).length);
+  const needing = albums.filter(rgNeeded);
+  const songs = (list) => list.reduce((n, a) => n + rgSongs(a).length, 0);
+  const tagged = albums.reduce((n, a) => n + rgSongs(a).filter((t) => t.rg?.track).length, 0);
+  let phase = 'ready', stop = false;
+  dialog.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+      <h2 id="tag-dialog-title">ReplayGain · ${esc(scope)}</h2>
+      <div class="faint" id="rg-status" style="font-size:13px">${tagged} of ${songs(albums)} song${songs(albums) === 1 ? '' : 's'} have ReplayGain tags.
+        ${needing.length ? `${needing.length} album${needing.length === 1 ? '' : 's'} (${songs(needing)} songs) need measuring.` : 'Every album is measured.'}</div>
+      <div id="rg-options">
+        <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" id="rg-all"${needing.length ? '' : ' checked'}>
+          <span>Measure every album again (${albums.length})<br><span class="faint" style="font-size:13px">Replaces the ReplayGain tags already there.</span></span></label>
+      </div>
+      <div class="progress" id="rg-progress" hidden><div style="width:0%"></div></div>
+      <div id="rg-list" style="display:flex;flex-direction:column;gap:6px;max-height:50vh;overflow:auto;min-width:0"></div>
+      <span class="faint" style="font-size:12px">Each song is played through in your browser to measure how loud it sounds (ReplayGain 2.0, EBU R128 at −18 LUFS); nothing is sent anywhere. Four tags are written (track and album gain and peak); the audio isn't changed. An album's songs are measured together, so the album gain keeps their levels as the artist set them. A few seconds a song; albums already done stay done if you stop.</span>
+      <div class="actions">
+        <button type="button" class="btn" id="rg-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="rg-go">Start</button>
+      </div>
+    </div>`;
+  dialog.onclose = () => { stop = true; };
+  dialog.onpaste = null;
+  dialog.classList.add('wide');
+  const $ = (id) => dialog.querySelector(`#${id}`);
+  const status = (s) => { $('rg-status').textContent = s; };
+  const progress = (f) => { $('rg-progress').firstElementChild.style.width = `${Math.round(f * 100)}%`; };
+  const todo = () => ($('rg-all').checked ? albums : needing);
+  const setGo = () => {
+    const btn = $('rg-go');
+    if (phase === 'ready') {
+      const n = songs(todo());
+      btn.textContent = n ? `Measure ${n} song${n === 1 ? '' : 's'}` : 'Nothing to measure';
+      btn.disabled = !n;
+    } else {
+      btn.textContent = phase === 'done' ? 'Close' : 'Stop';
+      btn.disabled = phase === 'stopping';
+    }
+  };
+  $('rg-all').addEventListener('change', setGo);
+  setGo();
+
+  function addRow(a) {
+    const el = document.createElement('div');
+    el.innerHTML = `<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(a.title)}</b> <span class="faint">· ${esc(a.artist)}</span></div>
+      <div class="rg-note faint" style="font-size:12px">Waiting…</div>`;
+    $('rg-list').appendChild(el);
+    return el.querySelector('.rg-note');
+  }
+  const dbOf = (p) => parseFloat(p.replaygain_track_gain);
+  const signed = (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)} dB`;
+
+  async function run() {
+    if (!(await needWrite())) return;
+    phase = 'running';
+    $('rg-options').hidden = true;
+    $('rg-progress').hidden = false;
+    $('rg-cancel').style.display = 'none';
+    setGo();
+    const list = todo();
+    const total = songs(list);
+    let done = 0, wrote = 0, albumsDone = 0;
+    const failed = [];
+    for (const a of list) {
+      if (stop) break;
+      const note = addRow(a);
+      note.textContent = 'Measuring…';
+      note.scrollIntoView({ block: 'nearest' });
+      const tracks = rgSongs(a);
+      const measured = [], skipped = [];
+      for (const t of tracks) {
+        if (stop) break;
+        status(`Measuring ${done + 1} of ${total}: ${t.tags.title || t.name}`);
+        progress(done / total);
+        try {
+          const audio = await decodeSong(t);
+          if (audio) measured.push({ t, m: measure(audio.channels, audio.rate) });
+          else skipped.push(t);
+        } catch (e) {
+          skipped.push(t);
+          failed.push({ track: t.path, error: e.message || String(e) });
+        }
+        done++;
+      }
+      if (stop && measured.length + skipped.length < tracks.length) { note.textContent = 'Stopped: not changed'; break; }
+      const patches = replayGainPatches(measured.map((x) => x.m), isRealAlbum(a));
+      let ok = 0;
+      for (let i = 0; i < measured.length; i++) {
+        const t = measured[i].t;
+        if (!patches[i]) { skipped.push(t); continue; }
+        status(`Saving ${t.tags.title || t.name}`);
+        try {
+          await writeFileData(t.handle, await writeTags(await t.handle.getFile(), patches[i]));
+          Object.assign(t, await readTrack({ path: t.path, name: t.name, dir: t.dir, handle: t.handle, parent: t.parent }, t.id));
+          ok++;
+        } catch (e) {
+          failed.push({ track: t.path, error: e.message || String(e) });
+          skipped.push(t);
+        }
+      }
+      wrote += ok;
+      albumsDone++;
+      const gains = patches.filter(Boolean).map(dbOf);
+      const lo = Math.min(...gains), hi = Math.max(...gains);
+      note.innerHTML = ok
+        ? `${isRealAlbum(a) ? `Album <b>${signed(parseFloat(patches.find(Boolean).replaygain_album_gain))}</b> · ` : ''}songs ${lo === hi ? signed(lo) : `${signed(lo)} to ${signed(hi)}`}`
+          + (skipped.length ? ` · <span style="color:var(--accent)">${skipped.length} not measured (${esc(skipped.map((t) => extOf(t.name).toUpperCase()).filter((v, i, s) => s.indexOf(v) === i).join(', '))}: the browser can't play ${skipped.length === 1 ? 'it' : 'them'}, or too short)</span>` : '')
+        : `<span style="color:var(--accent)">Nothing written: ${skipped.length ? 'the browser can’t play these files' : 'no songs'}</span>`;
+    }
+    progress(1);
+    phase = 'done';
+    status(`${stop ? 'Stopped. ' : ''}ReplayGain written to ${wrote} song${wrote === 1 ? '' : 's'} in ${albumsDone} album${albumsDone === 1 ? '' : 's'}.${failed.length ? ` ${failed.length} failed: ${failed[0].error}` : ''}`);
+    if (failed.length) console.error('replaygain', failed);
+    setGo();
+    recompute();
+    render();
+  }
+
+  $('rg-cancel').addEventListener('click', () => dialog.close());
+  $('rg-go').addEventListener('click', () => {
+    if (phase === 'ready') run().catch((e) => { phase = 'done'; status(`Stopped: ${e.message}`); setGo(); });
+    else if (phase === 'running') { stop = true; phase = 'stopping'; status('Stopping after this song…'); setGo(); }
+    else if (phase === 'done') dialog.close();
+  });
+  dialog.showModal();
+}
+
 // ----- Check an album's tags against MusicBrainz -----
 
 /**
@@ -1696,7 +1846,8 @@ function renderHealth() {
   return `
     <div class="head"><div><h1>Library health</h1>
       <div class="sub">${total ? `${total} thing${total === 1 ? '' : 's'} to look at.` : 'No problems found.'}</div></div>
-      <div class="tools"><button class="btn" data-action="batch-tags">Check tags online${flaggedForTagCheck().length ? ` (${flaggedForTagCheck().length})` : '…'}</button></div></div>
+      <div class="tools"><button class="btn" data-action="batch-tags">Check tags online${flaggedForTagCheck().length ? ` (${flaggedForTagCheck().length})` : '…'}</button>
+        <button class="btn" data-action="replaygain" title="Measure loudness so every song plays at the same level (ReChord: Settings › Playback › ReplayGain)">ReplayGain${albumsNeedingRg().length ? ` (${albumsNeedingRg().length})` : '…'}</button></div></div>
     <div class="stats">${Object.entries(KINDS).map(([k, v]) => `
       <button class="stat" data-issue-filter="${k}" aria-pressed="${state.issueFilter === k}">
         <div class="n" style="color:${v.color}">${counts[k] || 0}</div><div class="l">${v.label}</div><div class="s">${v.sub}</div>
@@ -1974,6 +2125,11 @@ app.addEventListener('click', async (e) => {
   if (d.action === 'find-covers') return openBatchCoverDialog();
   if (d.action === 'find-lyrics') return openLyricsDialog(state.tracks, 'all songs');
   if (d.action === 'batch-tags') return openBatchTagCheck();
+  if (d.action === 'replaygain') return openReplayGainDialog(state.albums, 'all albums');
+  if (d.rgAlbum) {
+    const a = state.albums.find((x) => x.key === d.rgAlbum);
+    return a && openReplayGainDialog([a], a.title);
+  }
   if (d.action === 'find-missing') return openMissingDialog(state.albums, 'all albums');
   if (d.action === 'add-downloads') return openAddDownloads();
   if (d.missingAlbum) {

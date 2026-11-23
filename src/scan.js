@@ -39,6 +39,7 @@ export async function readTrack(entry, id) {
       mbAlbum: c.musicbrainz_albumid || '',
     };
     t.hasLyrics = (c.lyrics || []).some((l) => (l.text || '').trim() || l.syncText?.length);
+    t.rg = { track: !!c.replaygain_track_gain, album: !!c.replaygain_album_gain };
     const f = md.format;
     t.format = {
       codec: f.codec || '',
