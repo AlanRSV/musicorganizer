@@ -1,7 +1,7 @@
 {
   "name": "echo-library",
   "version": "0.1.0",
-  "description": "Visual library manager for the Snowsky Echo Mini running RECHO firmware",
+  "description": "Visual library manager for the Snowsky Echo Mini running GILB or RECHO firmware",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
