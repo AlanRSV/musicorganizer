@@ -22,6 +22,9 @@ import { writeTags } from './tagwrite.js';
 import { measure, replayGainPatches, decodeRate } from './loudness.js';
 import { SPLASH_W, SPLASH_H, SPLASH_BYTES, SPLASH_DIR, SPLASH_NAME, rgb565ToRgba, renderSplash } from './splash.js';
 import { TIME_DIR, TIME_NAME, timeFileText } from './playerclock.js';
+import { TOKENS, BUILTINS, THEME_DIR, derive, nameProblem, cleanName, fileNameOf, themeFileText, parseThemeFile,
+  readability, shown } from './themes.js';
+import { SCREENS, PREVIEW_W, PREVIEW_H, drawPreview } from './themepreview.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('tag-dialog');
@@ -156,8 +159,17 @@ async function needWrite() {
 
 // ---------- render ----------
 function render() {
+  if (!state.root && state.view === 'themes') {       // the theme editor needs no player
+    app.innerHTML = `
+    <div class="connect">
+      <header class="topbar"><div class="brand"><span class="logo">${ICON_MUSIC}</span>Echo Library</div>
+        <button class="btn small" data-action="leave-themes">Back</button></header>
+      <main class="main" style="max-width:1100px;margin:0 auto;width:100%">${renderThemes()}</main>
+    </div>`;
+    return afterRender();
+  }
   if (!state.root) return renderConnect();
-  const views = { albums: renderAlbums, playlists: renderPlaylists, preview: renderPreview, organize: renderOrganize, health: renderHealth, settings: renderSettings };
+  const views = { albums: renderAlbums, playlists: renderPlaylists, preview: renderPreview, organize: renderOrganize, health: renderHealth, settings: renderSettings, themes: renderThemes };
   app.innerHTML = shell((views[state.view] || renderAlbums)());
   afterRender();
 }
@@ -178,6 +190,7 @@ function renderConnect() {
             ? 'Brave turns this feature off by default. Enable <span class="mono">brave://flags/#file-system-access-api</span>, restart Brave, then reload this page. Or use Chrome or Edge.'
             : 'This browser can’t open folders. Use Chrome or Edge on a computer.'}</div>`}
         <p class="faint" style="margin:0;font-size:13px">Testing? Point it at a <b>copy</b> of a music folder first.</p>
+        <p style="margin:0"><button class="btn" data-action="open-themes">Make a ReChord theme (no player needed)</button></p>
       </div>
       <div class="card" style="flex:1 1 360px;max-width:420px;display:flex;flex-direction:column;gap:18px">
         <h2>How it works</h2>
@@ -210,6 +223,7 @@ function shell(content) {
     ['organize', 'Organize folders'],
     ['health', 'Library health', state.issues.length + state.naming.length],
     ['settings', 'Player settings'],
+    ['themes', 'Themes'],
   ];
   return `
   <div class="shell">
@@ -2057,8 +2071,212 @@ async function setupSplash() {
   });
 }
 
+// ----- ReChord themes (src/themes.js, src/themepreview.js) -----
+const SIMPLE = [['background', 'Background'], ['text', 'Text'], ['accent', 'Accent'], ['sel_bg', 'Selected row']];
+const pick4 = (c) => Object.fromEntries(SIMPLE.map(([k]) => [k, c[k]]));
+const themeEd = {
+  name: 'My theme',
+  mode: 'simple',                // simple: four colours make the rest; all: each of the 25
+  from: 'Pink',                  // the built-in or player file it started from
+  colors: { ...BUILTINS[4].colors },
+  base: pick4(BUILTINS[4].colors),
+  onPlayer: [],                  // [{ name, file }]: RECHORD/THEMES/ on the open player
+  scannedFor: null,
+  status: '',
+};
+const PLAYER_FILE_THEMES = 11;   // THEME_MAX (16) less the five built-ins
+
+function renderThemes() {
+  const t = themeEd;
+  const canSave = !!state.root && state.fw.id === 'rechord';
+  const swatch = (attr, key, value, label, hint = '') => `
+    <label style="display:flex;align-items:center;gap:10px;padding:4px 0" title="${esc(hint)}">
+      <input type="color" ${attr}="${key}" value="${String(value).toLowerCase()}" style="width:40px;height:28px;padding:0;border:0;background:none;cursor:pointer">
+      <span style="flex:1">${esc(label)}</span><span class="mono faint" style="font-size:12px" data-hex="${key}">${esc(String(value).toUpperCase())}</span>
+    </label>`;
+  const groups = [...new Set(TOKENS.map((x) => x.group))];
+  const controls = t.mode === 'simple'
+    ? `<div class="faint" style="font-size:13px">Pick four colours; the other 21 follow from them. Switch to <b>All colours</b> to fine-tune any of them.</div>
+       ${SIMPLE.map(([k, label]) => swatch('data-th-base', k, t.base[k], label)).join('')}`
+    : groups.map((g) => `<div style="margin-top:6px"><b style="font-size:13px">${esc(g)}</b>
+        ${TOKENS.filter((x) => x.group === g).map((x) => swatch('data-th-key', x.key, t.colors[x.key], x.label, x.hint)).join('')}</div>`).join('');
+  return `
+    <div class="head"><div><h1>Themes</h1>
+      <div class="sub">Make a colour theme for ReChord and see it as the player will show it (its 16-bit colour).
+        Saved as <span class="mono">${THEME_DIR}/&lt;name&gt;.txt</span> on the player.</div></div></div>
+    <div class="card" id="th-ed" style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start">
+      <div style="display:flex;flex-direction:column;gap:12px;flex:1 1 340px;min-width:0">
+        ${SCREENS.map(([id, label]) => `
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <span class="faint" style="font-size:12px">${esc(label)}</span>
+            <canvas data-th-screen="${id}" width="${PREVIEW_W * 2}" height="${PREVIEW_H * 2}"
+              style="width:${PREVIEW_W * 1.5}px;max-width:100%;border-radius:8px;background:#000" aria-label="${esc(label)} in this theme"></canvas>
+          </div>`).join('')}
+        <span class="faint" style="font-size:12px">A close sketch of ReChord's screens: the player's own font and icons differ a little.</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;flex:1 1 300px;min-width:260px">
+        <label style="display:flex;flex-direction:column;gap:4px"><b>Name</b>
+          <input class="input" id="th-name" maxlength="40" value="${esc(t.name)}" autocomplete="off"></label>
+        <div class="faint" id="th-name-warn" style="font-size:13px;color:var(--warn, #c80)">${esc(nameProblem(t.name))}</div>
+        <label style="display:flex;flex-direction:column;gap:4px"><b>Start from</b>
+          <select class="input" id="th-from">
+            <optgroup label="Built-in">${BUILTINS.map((b) => `<option value="b:${b.name}" ${t.from === b.name ? 'selected' : ''}>${b.name}</option>`).join('')}</optgroup>
+            ${t.onPlayer.length ? `<optgroup label="On the player">${t.onPlayer.map((p) => `<option value="p:${esc(p.name)}" ${t.from === p.name ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>` : ''}
+          </select></label>
+        <div class="chips">
+          <button type="button" class="chip" data-th-mode="simple" aria-pressed="${t.mode === 'simple'}">Simple</button>
+          <button type="button" class="chip" data-th-mode="all" aria-pressed="${t.mode === 'all'}">All colours</button>
+        </div>
+        <div style="max-height:520px;overflow:auto;padding-right:4px">${controls}</div>
+        <div id="th-warn" style="font-size:13px"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${canSave ? `<button type="button" class="btn primary" id="th-save">Save to player</button>` : ''}
+          <button type="button" class="btn ${canSave ? '' : 'primary'}" id="th-download">Download the file</button>
+          ${canSave && t.onPlayer.some((p) => p.name === t.from) ? `<button type="button" class="btn danger" id="th-delete">Delete “${esc(t.from)}” from the player</button>` : ''}
+        </div>
+        <div class="faint" id="th-status" style="font-size:13px;min-height:1em">${esc(t.status)}</div>
+      </div>
+    </div>
+    <div class="card" style="font-size:14px">
+      <b>Using it on the player</b> (ReChord)
+      <ol style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:4px">
+        <li>${canSave ? '<b>Save to player</b>, then eject the player.' : `Download the file and copy it to <span class="mono">${THEME_DIR}</span> on the player (create the folder if needed), then eject.`}</li>
+        <li>On the player: <b>Settings › Display › Refresh themes</b>.</li>
+        <li>Then <b>Settings › Display › Theme</b>: your theme is listed after the built-ins. Moving the cursor previews it; PLAY picks it.</li>
+      </ol>
+      <div class="faint" style="font-size:13px;margin-top:6px">Edited a theme you already use? Save it again and press Refresh themes: the new colours show at once.
+        The player lists up to ${PLAYER_FILE_THEMES} theme files.</div>
+    </div>`;
+}
+
+function setupThemes() {
+  const ed = document.getElementById('th-ed');
+  if (!ed) return;
+  const t = themeEd;
+  const $ = (id) => document.getElementById(id);
+  const canSave = !!state.root && state.fw.id === 'rechord';
+  const draw = () => {
+    for (const cv of ed.querySelectorAll('[data-th-screen]')) drawPreview(cv, cv.dataset.thScreen, t.colors);
+    const bad = readability(t.colors);
+    $('th-warn').innerHTML = bad.length
+      ? `<b style="color:var(--warn, #c80)">May be hard to read:</b> ${bad.map((p) => `${esc(p.label)} (contrast ${p.ratio.toFixed(1)}, aim for ${p.want}+)`).join('; ')}.`
+      : '<span style="color:var(--ok)">Everything reads clearly.</span>';
+  };
+  const status = (s) => { t.status = s; $('th-status').textContent = s; };
+  draw();
+
+  if (canSave && t.scannedFor !== state.root) {     // the player's theme files, once per player
+    t.scannedFor = state.root;
+    (async () => {
+      const found = [];
+      try {
+        const d = await getDir(state.root, THEME_DIR);
+        for await (const [file, h] of d.entries()) {
+          if (h.kind === 'file' && /\.txt$/i.test(file) && !file.startsWith('.')) found.push({ name: file.slice(0, -4), file });
+        }
+      } catch { /* no folder yet */ }
+      found.sort((a, b) => a.name.localeCompare(b.name));
+      t.onPlayer = found;
+      if (found.length && document.getElementById('th-ed')) render();
+    })();
+  }
+
+  $('th-name').addEventListener('input', (e) => {
+    t.name = e.target.value;
+    $('th-name-warn').textContent = nameProblem(t.name) || (cleanName(t.name) !== t.name.trim() ? `Saved as “${cleanName(t.name)}”.` : '');
+  });
+  for (const inp of ed.querySelectorAll('[data-th-base]')) {
+    inp.addEventListener('input', () => {
+      t.base[inp.dataset.thBase] = inp.value.toUpperCase();
+      t.colors = derive(t.base);
+      ed.querySelector(`[data-hex="${inp.dataset.thBase}"]`).textContent = inp.value.toUpperCase();
+      draw();
+    });
+  }
+  for (const inp of ed.querySelectorAll('[data-th-key]')) {
+    inp.addEventListener('input', () => {
+      t.colors[inp.dataset.thKey] = inp.value.toUpperCase();
+      ed.querySelector(`[data-hex="${inp.dataset.thKey}"]`).textContent = inp.value.toUpperCase();
+      draw();
+    });
+  }
+  for (const b of ed.querySelectorAll('[data-th-mode]')) {
+    b.addEventListener('click', () => {
+      t.mode = b.dataset.thMode;
+      if (t.mode === 'simple') t.base = pick4(t.colors);   // (the rest stays until a colour changes)
+      render();
+    });
+  }
+  $('th-from').addEventListener('change', async (e) => {
+    const [kind, name] = [e.target.value.slice(0, 1), e.target.value.slice(2)];
+    if (kind === 'b') {
+      t.colors = { ...BUILTINS.find((b) => b.name === name).colors };
+    } else {
+      const p = t.onPlayer.find((x) => x.name === name);
+      try {
+        const f = await (await (await getDir(state.root, THEME_DIR)).getFileHandle(p.file)).getFile();
+        t.colors = parseThemeFile(await f.text()).colors;
+        t.name = name;
+      } catch (err) {
+        return status(`Couldn’t read ${p.file}: ${err.message}`);
+      }
+    }
+    t.from = name;
+    t.base = pick4(t.colors);
+    t.status = '';
+    render();
+  });
+  $('th-download').addEventListener('click', () => {
+    const problem = nameProblem(t.name);
+    if (problem) return status(problem);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([themeFileText(t.name, t.colors)], { type: 'text/plain' }));
+    a.download = fileNameOf(t.name);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    status(`Downloaded ${fileNameOf(t.name)}. Copy it to ${THEME_DIR} on the player.`);
+  });
+  $('th-save')?.addEventListener('click', async () => {
+    const problem = nameProblem(t.name);
+    if (problem) return status(problem);
+    const name = cleanName(t.name);
+    const existing = t.onPlayer.find((p) => p.name.toLowerCase() === name.toLowerCase());
+    if (!existing && t.onPlayer.length >= PLAYER_FILE_THEMES &&
+        !confirm(`The player lists ${PLAYER_FILE_THEMES} theme files and already has ${t.onPlayer.length}: this one may not show. Save anyway?`)) return;
+    if (existing && t.from !== existing.name && !confirm(`“${existing.name}” is already on the player. Replace it?`)) return;
+    if (!(await needWrite())) return;
+    try {
+      const d = await getDir(state.root, THEME_DIR, true);
+      if (existing && existing.file !== fileNameOf(name)) await d.removeEntry(existing.file);   // (its case or extension)
+      await writeFileData(await d.getFileHandle(fileNameOf(name), { create: true }), themeFileText(name, t.colors));
+    } catch (err) {
+      return status(`Couldn’t save it: ${err.message}`);
+    }
+    t.from = name;
+    t.name = name;
+    t.scannedFor = null;               // (list the folder again)
+    t.status = `Saved as ${THEME_DIR}/${fileNameOf(name)}. On the player: eject, then Settings › Display › Refresh themes.`;
+    render();
+  });
+  $('th-delete')?.addEventListener('click', async () => {
+    const p = t.onPlayer.find((x) => x.name === t.from);
+    if (!p || !confirm(`Delete ${THEME_DIR}/${p.file} from the player? If it's the theme in use, the player goes back to Classic at the next Refresh themes.`)) return;
+    if (!(await needWrite())) return;
+    try {
+      await (await getDir(state.root, THEME_DIR)).removeEntry(p.file);
+    } catch (err) {
+      return status(`Couldn’t delete it: ${err.message}`);
+    }
+    t.onPlayer = t.onPlayer.filter((x) => x !== p);
+    t.from = 'Pink';
+    t.status = `Deleted ${p.file}.`;
+    render();
+  });
+}
+
 // ---------- after render: events that need elements ----------
 function afterRender() {
+  setupThemes();
   setupSplash();
   const q = document.getElementById('q');
   if (q) {
@@ -2152,6 +2370,8 @@ app.addEventListener('click', async (e) => {
   if (d.action === 'batch-tags') return openBatchTagCheck();
   if (d.action === 'replaygain') return openReplayGainDialog(state.albums, 'all albums');
   if (d.action === 'set-clock') return setPlayerClock();
+  if (d.action === 'open-themes') { state.view = 'themes'; return render(); }
+  if (d.action === 'leave-themes') { state.view = 'albums'; return render(); }
   if (d.rgAlbum) {
     const a = state.albums.find((x) => x.key === d.rgAlbum);
     return a && openReplayGainDialog([a], a.title);
