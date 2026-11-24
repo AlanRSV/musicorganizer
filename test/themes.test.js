@@ -8,7 +8,7 @@ import { TOKENS, KEYS, BUILTINS, BASE, to565, from565, shown, mix, contrast, der
 test('25 colours, each built-in has all of them', () => {
   assert.equal(TOKENS.length, 25);
   assert.equal(new Set(KEYS).size, 25);
-  assert.deepEqual(BUILTINS.map((b) => b.name), ['Classic', 'Paper', 'Night', 'Contrast', 'Pink']);
+  assert.deepEqual(BUILTINS.map((b) => b.name), ['Classic', 'Paper', 'Night', 'Contrast', 'Pink', 'LCD']);
   for (const b of BUILTINS) for (const k of KEYS) assert.match(b.colors[k], /^#[0-9A-F]{6}$/, `${b.name}.${k}`);
 });
 

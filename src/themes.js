@@ -57,6 +57,10 @@ export const BUILTINS = [
   B('Pink', ['1E1218', '2A1A23', '1E1218', '3A2630', '6E5560', 'F8E8EF', 'B8949F', '6E5560', 'FF9CC8', 'FF6FAE', 'FFFFFF',
     'C2427E', 'FFFFFF', '3A2630', 'FF6FAE', '3A2630', 'F8E8EF', 'FFC56B', '26171F', 'F0D8E3', 'A0808C', 'C2427E', 'FF5A5A',
     '5ED69A', 'FFB347']),
+  // Settings › Display › Look: Retro's colours (an old LCD: navy on pale blue-grey)
+  B('LCD', ['C5D0E2', 'BAC6DA', 'C5D0E2', '2A3887', '2A3887', '23317F', '3F4D96', '8A95C0', '23317F', '23317F', 'C5D0E2',
+    '23317F', 'C5D0E2', 'C5D0E2', '23317F', '23317F', 'C5D0E2', '23317F', 'C5D0E2', '23317F', '3F4D96', '9AA6CC', '8C1F2E',
+    '1F6B3A', '7A5200']),
 ];
 export const BASE = BUILTINS[0];         // what a file's missing keys fall back to
 
