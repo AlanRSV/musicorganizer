@@ -1,7 +1,7 @@
 # Echo Library
 
 A web app for browsing and organizing the music on a **Snowsky Echo Mini** running the
-[ReChord](https://github.com/AlanRSV/ReChord) or [RECHO](https://recho.atzkey.workers.dev/) firmware,
+[ReChord](https://github.com/AlanRSV/GILB) or [RECHO](https://recho.atzkey.workers.dev/) firmware,
 or any music folder on your computer.
 
 Pick the firmware under **Player firmware** in the sidebar. It's chosen for you when the folder shows
@@ -69,10 +69,10 @@ npm test         # logic tests
 
 - **Firmware:** [RECHO](https://recho.atzkey.workers.dev) by its developers (closed source; the Player
   preview imitates its screens, from the screenshots on its site; please support them:
-  <https://ko-fi.com/miauk>), and [ReChord](https://github.com/AlanRSV/ReChord), started by Bruno
+  <https://ko-fi.com/miauk>), and [ReChord](https://github.com/AlanRSV/GILB), started by Bruno
   Moraga ([brnomt/ReChord](https://github.com/brnomt/ReChord)) and written by dragarok
   ([dragarok/ReChord](https://github.com/dragarok/ReChord)), with the 8 GB port and later features in
-  AlanRSV/ReChord.
+  [AlanRSV/GILB](https://github.com/AlanRSV/GILB).
 - **Code:** [music-metadata](https://github.com/Borewit/music-metadata) by Borewit (MIT) reads and
   writes the tags; [Vite](https://vite.dev) (MIT) builds the app; [serve](https://github.com/vercel/serve)
   (MIT) serves it on Railway.
