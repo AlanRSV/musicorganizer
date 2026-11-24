@@ -67,9 +67,10 @@ npm test         # logic tests
 
 ## Credits
 
-- **Firmware:** [RECHO](https://recho.atzkey.workers.dev) by its developers (closed source; the Player
-  preview imitates its screens, from the screenshots on its site; please support them:
-  <https://ko-fi.com/miauk>), and [GILB](https://github.com/AlanRSV/GILB), a fork of ReChord:
+- **Firmware:** [RECHO](https://recho.atzkey.workers.dev), the first custom firmware for the Echo
+  Mini, by its creator **miauk** (closed source; the Player preview imitates its screens, from the
+  screenshots on its site; please support them: <https://ko-fi.com/miauk>), and
+  [GILB](https://github.com/AlanRSV/GILB), a fork of ReChord, which learned from RECHO:
   ReChord was started by Bruno Moraga ([brnomt/ReChord](https://github.com/brnomt/ReChord)) and
   written by dragarok ([dragarok/ReChord](https://github.com/dragarok/ReChord)); the 8 GB port, the
   later features and the GILB name are in [AlanRSV/GILB](https://github.com/AlanRSV/GILB).
