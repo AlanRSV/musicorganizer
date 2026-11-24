@@ -96,7 +96,7 @@ export function detectNaming(albums, { plan = [], leftovers = [] } = {}) {
 /**
  * Folders whose whole subtree has files but no audio, the top-most of each such subtree.
  * `dirs`: Map dir -> { audio: count of audio files directly in it, files: other file names directly in it }.
- * Skips the root, ReChord's RECHORD folder, folders starting with "_" and folders holding playlists.
+ * Skips the root, GILB's folder (GILB, or RECHORD before the rename), folders starting with "_" and folders holding playlists.
  */
 export function findLeftovers(dirs) {
   const has = new Map();   // dir -> subtree has audio
@@ -108,7 +108,7 @@ export function findLeftovers(dirs) {
   const keep = (d) => {
     if (!d) return false;
     const top = d.split('/')[0];
-    if (top === 'RECHORD' || d.split('/').some((p) => p.startsWith('_'))) return false;
+    if (top === 'GILB' || top === 'RECHORD' || d.split('/').some((p) => p.startsWith('_'))) return false;
     return !has.get(d);
   };
   const out = [];

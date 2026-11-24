@@ -1,4 +1,4 @@
-// A ReChord screen drawn in a theme's colours, for the theme editor: the Library list, Now Playing
+// A GILB screen drawn in a theme's colours, for the theme editor: the Library list, Now Playing
 // and a menu with the key bar. An approximation of the firmware's layout (ui/nav.c, ui/screens.c):
 // the same places and colours, the browser's font. Every colour as the 16-bit panel shows it.
 

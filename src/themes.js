@@ -1,11 +1,11 @@
-// ReChord themes: the player's 25 colours (firmware/theme/theme.h), its five built-in themes
-// (firmware/theme/themes_builtin.c), and the theme files it reads from RECHORD/THEMES/<name>.txt
+// GILB themes (ReChord's fork): the player's 25 colours (firmware/theme/theme.h), its five built-in themes
+// (firmware/theme/themes_builtin.c), and the theme files it reads from GILB/THEMES/<name>.txt
 // (one `key=#RRGGBB` a line; keys left out keep Classic's colour). Settings > Display > Theme lists
 // them after the built-ins; Refresh themes reads the folder again.
 //
 // The panel shows 16-bit colour (RGB565): every colour here is shown as the player will show it.
 
-export const THEME_DIR = 'RECHORD/THEMES';
+export const THEME_DIR = 'GILB/THEMES';
 export const NAME_MAX = 23;              // THEME_NAME_MAX - 1
 export const FILE_MAX = 1023;            // the player reads a file's first 1023 bytes
 
@@ -157,7 +157,7 @@ export const fileNameOf = (name) => `${cleanName(name)}.txt`;
 
 /** The file the player reads: every colour, as #RRGGBB (so it never depends on Classic changing). */
 export function themeFileText(name, colors) {
-  const lines = [`# ${cleanName(name)}: a ReChord theme (Echo Library)`];
+  const lines = [`# ${cleanName(name)}: a GILB theme (Echo Library)`];
   for (const k of KEYS) lines.push(`${k}=${(colors[k] || BASE.colors[k]).toUpperCase()}`);
   return lines.join('\r\n') + '\r\n';
 }

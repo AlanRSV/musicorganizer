@@ -50,12 +50,13 @@ const state = {
   issueFilter: 'all',
   pattern: localStorage.getItem('echo.pattern') || PRESETS[0].pattern,
   fw: firmwareOf(localStorage.getItem('echo.firmware')),   // which player firmware the folder is for
-  coverDirs: new Set(),      // folders holding a ReChord cover56.rgb
-  keepCovers: true,          // Organize: covers follow their albums (ReChord)
+  coverDirs: new Set(),      // folders holding a GILB cover56.rgb
+  keepCovers: true,          // Organize: covers follow their albums (GILB)
   moveUnsupported: true,
   cleanEmpty: true,
   busy: false,
   cfg: null,
+  cfgFile: '',               // the settings file read: the firmware's, or GILB's old name (RECHORD.CFG)
   playlists: loadPlaylists(),
   playlist: null, // selected playlist id
   plFilter: 'all',
@@ -117,9 +118,23 @@ async function detectFirmware(root) {
   const has = async (name, dir) => {
     try { await (dir ? root.getDirectoryHandle(name) : root.getFileHandle(name)); return true; } catch { return false; }
   };
-  if ((await has('RECHORD.CFG')) || (await has('RECHORD', true))) return 'rechord';
+  if ((await has('GILB.CFG')) || (await has('GILB', true)) || (await has('RECHORD.CFG')) || (await has('RECHORD', true))) return 'rechord';
   if (await has('RECHO.CFG')) return 'recho';
   return null;
+}
+
+/** The settings file: the firmware's (GILB.CFG), else the one a player not yet started on GILB still has (RECHORD.CFG). */
+async function readCfg(root) {
+  state.cfgFile = state.fw.cfg;
+  let t = await readTextFile(root, state.fw.cfg);
+  if (t == null && state.fw.oldCfg) {
+    const old = await readTextFile(root, state.fw.oldCfg);
+    if (old != null) {
+      t = old;
+      state.cfgFile = state.fw.oldCfg;
+    }
+  }
+  return t;
 }
 
 async function scan(root) {
@@ -133,7 +148,7 @@ async function scan(root) {
   state.leftovers = findLeftovers(entries.dirs);
   renderScanning(`Reading tags from ${entries.length} files…`, 0);
   state.tracks = await readAll(entries, (done, total) => renderScanning(`Reading tags… ${done} of ${total}`, done / total));
-  state.cfg = await readTextFile(root, state.fw.cfg);
+  state.cfg = await readCfg(root);
   covers.forEach((u) => u && URL.revokeObjectURL(u));
   covers.clear();
   recompute();
@@ -180,7 +195,7 @@ function renderConnect() {
     <header class="topbar"><div class="brand"><span class="logo">${ICON_MUSIC}</span>Echo Library</div></header>
     <main class="hero">
       <div class="hero-copy">
-        <p class="eyebrow">For Snowsky Echo Mini · ReChord or RECHO firmware</p>
+        <p class="eyebrow">For Snowsky Echo Mini · GILB or RECHO firmware</p>
         <h1>See your whole library. Then tidy it in minutes.</h1>
         <p class="lead">Open your player (or any music folder) and get albums, tags and folders laid out visually. Files are read on this computer and never uploaded.</p>
         ${supported ? `
@@ -190,7 +205,7 @@ function renderConnect() {
             ? 'Brave turns this feature off by default. Enable <span class="mono">brave://flags/#file-system-access-api</span>, restart Brave, then reload this page. Or use Chrome or Edge.'
             : 'This browser can’t open folders. Use Chrome or Edge on a computer.'}</div>`}
         <p class="faint" style="margin:0;font-size:13px">Testing? Point it at a <b>copy</b> of a music folder first.</p>
-        <p style="margin:0"><button class="btn" data-action="open-themes">Make a ReChord theme (no player needed)</button></p>
+        <p style="margin:0"><button class="btn" data-action="open-themes">Make a GILB theme (no player needed)</button></p>
       </div>
       <div class="card" style="flex:1 1 360px;max-width:420px;display:flex;flex-direction:column;gap:18px">
         <h2>How it works</h2>
@@ -199,7 +214,7 @@ function renderConnect() {
           <li><span class="n">2</span><span>Click <b>Open</b> and pick the drive or folder.</span></li>
           <li><span class="n">3</span><span>Browse, fix tags, and organize. Nothing changes until you press Apply or Save.</span></li>
         </ol>
-        <div class="note">ReChord shows both the internal storage and the microSD card over USB. On RECHO only the internal storage shows: use a card reader for the card.</div>
+        <div class="note">GILB shows both the internal storage and the microSD card over USB. On RECHO only the internal storage shows: use a card reader for the card.</div>
       </div>
     </main>
   </div>`;
@@ -385,7 +400,7 @@ function openCoverDialog(album) {
         <span>Embed in the tracks' tags (${writable.length} of ${album.tracks.length} file${album.tracks.length === 1 ? '' : 's'}, about ${mb.toFixed(0)} MB rewritten)${writable.length < album.tracks.length ? `<br><span class="faint" style="font-size:13px">Only FLAC, WAV and MP3 tags can be written here; the others keep their art.</span>` : ''}</span></label>
       <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" id="cv-folder" checked>
         <span>Save <span class="mono">${COVER_FILE}</span> in the album's folder${dirs.length > 1 ? `s (${dirs.length})` : ''}<br><span class="faint" style="font-size:13px">Replaces an existing ${COVER_FILE}; other image files are left as they are.</span></span></label>
-      ${rechord ? `<div class="faint" style="font-size:13px">ReChord's Now Playing cover (<span class="mono">${COVER_NAME}</span>) is remade too.</div>` : ''}
+      ${rechord ? `<div class="faint" style="font-size:13px">GILB's Now Playing cover (<span class="mono">${COVER_NAME}</span>) is remade too.</div>` : ''}
       <div class="progress" id="cv-progress" hidden><div></div></div>
       <div class="faint" id="cv-status" style="font-size:13px;min-height:1em"></div>
       <div class="actions">
@@ -413,7 +428,7 @@ function openCoverDialog(album) {
     $('cv-preview').innerHTML = `<img src="${url}" alt="" style="width:100%;height:100%;object-fit:cover">`;
     $('cv-info').textContent = `${picked.width} × ${picked.height} · ${Math.round(picked.data.length / 1024)} KB`;
     $('cv-save').disabled = false;
-    status(picked.width !== picked.height ? 'Not square: players show it as it is, ReChord crops the middle square.' : '');
+    status(picked.width !== picked.height ? 'Not square: players show it as it is, GILB crops the middle square.' : '');
   }
 
   // ---- online search ----
@@ -551,7 +566,7 @@ function openBatchCoverDialog() {
         <span>Embed in the tracks' tags (FLAC, WAV and MP3; the audio isn't touched)</span></label>
       <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" id="bc-folder" checked>
         <span>Save <span class="mono">${COVER_FILE}</span> in each album's folder</span></label>
-      ${rechord ? `<div class="faint" style="font-size:13px">ReChord's Now Playing covers (<span class="mono">${COVER_NAME}</span>) are made too.</div>` : ''}
+      ${rechord ? `<div class="faint" style="font-size:13px">GILB's Now Playing covers (<span class="mono">${COVER_NAME}</span>) are made too.</div>` : ''}
       <div class="actions">
         <button type="button" class="btn" id="bc-cancel">Cancel</button>
         <button type="button" class="btn primary" id="bc-save" disabled>Save covers</button>
@@ -1106,7 +1121,7 @@ function openLyricsDialog(tracks, scope) {
   dialog.showModal();
 }
 
-// ----- ReplayGain: measure loudness, write the tags (ReChord's Settings > Playback > ReplayGain) -----
+// ----- ReplayGain: measure loudness, write the tags (GILB's Settings > Playback > ReplayGain) -----
 const isRealAlbum = (a) => a.key.startsWith('album:');
 /** Songs of an album that ReplayGain would tag; the album needs measuring when one lacks its tags. */
 const rgSongs = (a) => a.tracks.filter(taggable);
@@ -1721,7 +1736,7 @@ function renderPreview() {
   return `
     <div class="head"><div><h1>Player preview</h1>
       <div class="sub" style="max-width:760px">A recreation of RECHO’s 320×170 screen, based on the screenshots on the RECHO site. It browses this folder the way the player does and plays the real audio, EQ included. It doesn’t run the firmware, so small details may differ.</div>
-      ${state.fw.id === 'rechord' ? `<div class="note" style="max-width:760px;margin-top:10px">This preview imitates <b>RECHO</b>, not ReChord: ReChord’s screens, menus and Now Playing (with its covers) look different. To see ReChord itself, run its simulator (<span class="mono">sim/run-sim.cmd</span> in the ReChord repo), which runs the real firmware code.</div>` : ''}</div></div>
+      ${state.fw.id === 'rechord' ? `<div class="note" style="max-width:760px;margin-top:10px">This preview imitates <b>RECHO</b>, not GILB: GILB’s screens, menus and Now Playing (with its covers) look different. To see GILB itself, run its simulator (<span class="mono">sim/run-sim.cmd</span> in the GILB repo), which runs the real firmware code.</div>` : ''}</div></div>
     <div class="preview-wrap">
       <div class="pdevice" id="device">
         <div class="rc-bezel"><div class="rc-screen" role="img" aria-label="Player screen"></div></div>
@@ -1761,7 +1776,7 @@ function coversCard() {
   return `
     <div class="card" style="display:flex;flex-direction:column;gap:12px">
       <h2>Now Playing covers</h2>
-      <div class="muted" style="font-size:14px;max-width:760px">ReChord shows an album’s cover on Now Playing from a small <span class="mono">${COVER_NAME}</span> file in the album’s folder (56×56, made here from the folder’s cover image or the tracks’ embedded art). Albums without one show their initials.</div>
+      <div class="muted" style="font-size:14px;max-width:760px">GILB shows an album’s cover on Now Playing from a small <span class="mono">${COVER_NAME}</span> file in the album’s folder (56×56, made here from the folder’s cover image or the tracks’ embedded art). Albums without one show their initials.</div>
       <div><b>${have} of ${dirs.length}</b> album folders have a cover.</div>
       <div class="tools">
         <button class="btn primary" data-action="covers-missing" ${state.busy || have === dirs.length ? 'disabled' : ''}>Make missing covers</button>
@@ -1862,7 +1877,7 @@ function renderHealth() {
     <div class="head"><div><h1>Library health</h1>
       <div class="sub">${total ? `${total} thing${total === 1 ? '' : 's'} to look at.` : 'No problems found.'}</div></div>
       <div class="tools"><button class="btn" data-action="batch-tags">Check tags online${flaggedForTagCheck().length ? ` (${flaggedForTagCheck().length})` : '…'}</button>
-        <button class="btn" data-action="replaygain" title="Measure loudness so every song plays at the same level (ReChord: Settings › Playback › ReplayGain)">ReplayGain${albumsNeedingRg().length ? ` (${albumsNeedingRg().length})` : '…'}</button></div></div>
+        <button class="btn" data-action="replaygain" title="Measure loudness so every song plays at the same level (GILB: Settings › Playback › ReplayGain)">ReplayGain${albumsNeedingRg().length ? ` (${albumsNeedingRg().length})` : '…'}</button></div></div>
     <div class="stats">${Object.entries(KINDS).map(([k, v]) => `
       <button class="stat" data-issue-filter="${k}" aria-pressed="${state.issueFilter === k}">
         <div class="n" style="color:${v.color}">${counts[k] || 0}</div><div class="l">${v.label}</div><div class="s">${v.sub}</div>
@@ -1883,7 +1898,7 @@ function renderHealth() {
           <td class="muted" style="font-size:14px">${esc(n.fix)}</td>
           <td>${nameAction(n, state.naming.indexOf(n))}</td></tr>`).join('')}</tbody></table></div>` : ''}
     <p class="faint" style="margin:0;font-size:13px">${state.fw.id === 'rechord'
-      ? 'ReChord plays FLAC, WAV, AIFF, MP3, AAC/ALAC (M4A), Ogg Vorbis, Opus, WavPack, APE, WMA and DSD (DSF/DFF).'
+      ? 'GILB plays FLAC, WAV, AIFF, MP3, AAC/ALAC (M4A), Ogg Vorbis, Opus, WavPack, APE, WMA and DSD (DSF/DFF).'
       : 'RECHO plays FLAC, WAV (8–192 kHz, up to 24-bit) and MP3. AAC, ALAC, APE and Opus need converting on your PC.'}</p>`;
 }
 
@@ -1891,22 +1906,22 @@ function renderHealth() {
 function renderSettings() {
   return `
     <div class="head"><div><h1>Player settings</h1>
-      <div class="sub">Edits <span class="mono">${state.fw.cfg}</span> at the root of the player. Changes apply the next time the player starts.</div></div>
+      <div class="sub">Edits <span class="mono">${state.cfgFile || state.fw.cfg}</span> at the root of the player. Changes apply the next time the player starts.</div></div>
       ${state.cfg != null ? `<div class="tools"><button class="btn primary" data-action="save-cfg">Save to player</button></div>` : ''}
     </div>
     ${state.cfg != null
-      ? `<label class="sr-only" for="cfg">${state.fw.cfg} contents</label><textarea class="input" id="cfg" spellcheck="false">${esc(state.cfg)}</textarea>
-         <p class="faint" style="margin:0;font-size:13px">A visual EQ editor comes next, once we’ve seen a real ${state.fw.cfg} from your player.</p>`
-      : `<div class="card empty">No <span class="mono">${state.fw.cfg}</span> in this folder. That’s expected for a test folder; it appears when you open the player itself.</div>`}
+      ? `<label class="sr-only" for="cfg">${state.cfgFile || state.fw.cfg} contents</label><textarea class="input" id="cfg" spellcheck="false">${esc(state.cfg)}</textarea>
+         <p class="faint" style="margin:0;font-size:13px">A visual EQ editor comes next, once we’ve seen a real ${state.cfgFile || state.fw.cfg} from your player.</p>`
+      : `<div class="card empty">No <span class="mono">${state.cfgFile || state.fw.cfg}</span> in this folder. That’s expected for a test folder; it appears when you open the player itself.</div>`}
     ${state.fw.id === 'rechord' && state.root ? renderClockCard() + renderSplashCard() : ''}`;
 }
 
-// ----- ReChord's clock (src/playerclock.js) -----
+// ----- GILB's clock (src/playerclock.js) -----
 function renderClockCard() {
   return `
     <div class="card" style="display:flex;flex-direction:column;gap:10px">
       <div><b>Player clock</b>
-        <div class="faint" style="font-size:13px">ReChord shows the time in its header (Settings › Display › Clock: 12-hour, 24-hour or off).
+        <div class="faint" style="font-size:13px">GILB shows the time in its header (Settings › Display › Clock: 12-hour, 24-hour or off).
           This puts this computer's time on the player; eject it right after, and it sets its clock as it leaves USB mode.
           The clock keeps running while the player is off.</div></div>
       <div><button type="button" class="btn primary" data-action="set-clock">Set the player's clock to ${esc(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</button></div>
@@ -1925,7 +1940,7 @@ async function setPlayerClock() {
   }
 }
 
-// ----- ReChord's boot splash (src/splash.js) -----
+// ----- GILB's boot splash (src/splash.js) -----
 let splashPick = null;           // { file, mode, bytes, width, height }: a picture chosen, not saved yet
 let splashMode = 'fill';         // fill (crop to the screen) or fit (black bars)
 
@@ -1934,8 +1949,8 @@ function renderSplashCard() {
   return `
     <div class="card" style="display:flex;flex-direction:column;gap:12px">
       <div><b>Boot splash</b>
-        <div class="faint" style="font-size:13px">A picture ReChord shows while it starts (until about 0.4 s after you switch it on).
-          Saved as <span class="mono">${SPLASH_DIR}/${SPLASH_NAME}</span> on the player; without it ReChord shows its name and build date.</div></div>
+        <div class="faint" style="font-size:13px">A picture GILB shows while it starts (until about 0.4 s after you switch it on).
+          Saved as <span class="mono">${SPLASH_DIR}/${SPLASH_NAME}</span> on the player; without it GILB shows its name and build date.</div></div>
       <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start">
         <div style="display:flex;flex-direction:column;gap:6px;min-width:0">
           <span class="faint" style="font-size:12px" id="sp-label">On the player now</span>
@@ -1968,14 +1983,14 @@ async function setupSplash() {
   const $ = (id) => document.getElementById(id);
   const status = (t) => { $('sp-status').textContent = t; };
   const show = (bytes) => cv.getContext('2d').putImageData(new ImageData(rgb565ToRgba(bytes), SPLASH_W, SPLASH_H), 0, 0);
-  const textSplash = () => {     // what ReChord shows without a picture
+  const textSplash = () => {     // what GILB shows without a picture
     const g = cv.getContext('2d');
     g.fillStyle = '#000';
     g.fillRect(0, 0, SPLASH_W, SPLASH_H);
     g.textAlign = 'center';
     g.fillStyle = '#fff';
     g.font = '600 28px "Noto Sans", system-ui, sans-serif';
-    g.fillText('RECHORD', SPLASH_W / 2, 92);
+    g.fillText('GILB', SPLASH_W / 2, 92);
     g.fillStyle = '#848284';
     g.font = '13px "Noto Sans", system-ui, sans-serif';
     g.fillText('(build date)', SPLASH_W / 2, 118);
@@ -2052,10 +2067,10 @@ async function setupSplash() {
     splashPick = null;
     $('sp-label').textContent = 'On the player now';
     $('sp-remove').style.display = '';
-    status('Saved. ReChord shows it the next time it starts.');
+    status('Saved. GILB shows it the next time it starts.');
   });
   $('sp-remove').addEventListener('click', async () => {
-    if (!confirm(`Remove ${SPLASH_DIR}/${SPLASH_NAME} from the player? ReChord goes back to its text splash.`)) return;
+    if (!confirm(`Remove ${SPLASH_DIR}/${SPLASH_NAME} from the player? GILB goes back to its text splash.`)) return;
     if (!(await needWrite())) return;
     try {
       await (await getDir(state.root, SPLASH_DIR)).removeEntry(SPLASH_NAME);
@@ -2071,7 +2086,7 @@ async function setupSplash() {
   });
 }
 
-// ----- ReChord themes (src/themes.js, src/themepreview.js) -----
+// ----- GILB themes (src/themes.js, src/themepreview.js) -----
 const SIMPLE = [['background', 'Background'], ['text', 'Text'], ['accent', 'Accent'], ['sel_bg', 'Selected row']];
 const pick4 = (c) => Object.fromEntries(SIMPLE.map(([k]) => [k, c[k]]));
 const themeEd = {
@@ -2080,7 +2095,7 @@ const themeEd = {
   from: 'Pink',                  // the built-in or player file it started from
   colors: { ...BUILTINS[4].colors },
   base: pick4(BUILTINS[4].colors),
-  onPlayer: [],                  // [{ name, file }]: RECHORD/THEMES/ on the open player
+  onPlayer: [],                  // [{ name, file }]: GILB/THEMES/ on the open player
   scannedFor: null,
   status: '',
 };
@@ -2102,7 +2117,7 @@ function renderThemes() {
         ${TOKENS.filter((x) => x.group === g).map((x) => swatch('data-th-key', x.key, t.colors[x.key], x.label, x.hint)).join('')}</div>`).join('');
   return `
     <div class="head"><div><h1>Themes</h1>
-      <div class="sub">Make a colour theme for ReChord and see it as the player will show it (its 16-bit colour).
+      <div class="sub">Make a colour theme for GILB and see it as the player will show it (its 16-bit colour).
         Saved as <span class="mono">${THEME_DIR}/&lt;name&gt;.txt</span> on the player.</div></div></div>
     <div class="card" id="th-ed" style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start">
       <div style="display:flex;flex-direction:column;gap:12px;flex:1 1 340px;min-width:0">
@@ -2112,7 +2127,7 @@ function renderThemes() {
             <canvas data-th-screen="${id}" width="${PREVIEW_W * 2}" height="${PREVIEW_H * 2}"
               style="width:${PREVIEW_W * 1.5}px;max-width:100%;border-radius:8px;background:#000" aria-label="${esc(label)} in this theme"></canvas>
           </div>`).join('')}
-        <span class="faint" style="font-size:12px">A close sketch of ReChord's screens: the player's own font and icons differ a little.</span>
+        <span class="faint" style="font-size:12px">A close sketch of GILB's screens: the player's own font and icons differ a little.</span>
       </div>
       <div style="display:flex;flex-direction:column;gap:10px;flex:1 1 300px;min-width:260px">
         <label style="display:flex;flex-direction:column;gap:4px"><b>Name</b>
@@ -2138,7 +2153,7 @@ function renderThemes() {
       </div>
     </div>
     <div class="card" style="font-size:14px">
-      <b>Using it on the player</b> (ReChord)
+      <b>Using it on the player</b> (GILB)
       <ol style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:4px">
         <li>${canSave ? '<b>Save to player</b>, then eject the player.' : `Download the file and copy it to <span class="mono">${THEME_DIR}</span> on the player (create the folder if needed), then eject.`}</li>
         <li>On the player: <b>Settings › Display › Refresh themes</b>.</li>
@@ -2303,7 +2318,7 @@ function afterRender() {
   document.getElementById('opt-covers')?.addEventListener('change', (e) => { state.keepCovers = e.target.checked; render(); });
   document.getElementById('firmware')?.addEventListener('change', async (e) => {
     setFirmware(e.target.value);
-    state.cfg = await readTextFile(state.root, state.fw.cfg);
+    state.cfg = await readCfg(state.root);
     recompute();
     render();
     toast(`Set up for ${state.fw.name}.`);
@@ -2467,11 +2482,11 @@ async function applyOrganize(btn) {
     made = r.made;
   }
   // Files moved, so point every playlist at the new paths: the ones beside the music and, for
-  // ReChord, its RECHORD/ folder (lists made on the player too). Lines for files that didn't move,
+  // GILB, its GILB/ folder (lists made on the player too). Lines for files that didn't move,
   // and everything else in the file, stay as they were.
   let updated = 0;
   if (moves.size) {
-    const dirs = [...new Set(['', state.fw.listsDir])];
+    const dirs = [...new Set(['', state.fw.listsDir, state.fw.oldDir || ''])];   // (not yet started on GILB: RECHORD/)
     for (const dir of dirs) {
       for (const f of await listPlaylistFiles(state.root, dir)) {
         try {
@@ -2556,10 +2571,10 @@ async function saveCfg() {
   const text = document.getElementById('cfg').value;
   if (!(await needWrite())) return;
   try {
-    const h = await state.root.getFileHandle(state.fw.cfg);
+    const h = await state.root.getFileHandle(state.cfgFile || state.fw.cfg);
     await writeFileData(h, text);
     state.cfg = text;
-    toast(`Saved ${state.fw.cfg}`);
+    toast(`Saved ${state.cfgFile || state.fw.cfg}`);
   } catch (e) {
     toast(`Couldn't save: ${e.message}`);
   }

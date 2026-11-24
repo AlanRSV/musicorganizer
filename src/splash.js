@@ -1,14 +1,14 @@
-// ReChord's boot splash: a picture shown from the moment storage is up until the first screen
-// (ReChord firmware/ui/np_extra.c). The player reads `RECHORD/SPLASH.RGB`: 320 x 170 RGB565
+// GILB's boot splash (ReChord's fork): a picture shown from the moment storage is up until the first screen
+// (firmware/ui/np_extra.c). The player reads `GILB/SPLASH.RGB`: 320 x 170 RGB565
 // little-endian, rows top down, exactly 108,800 bytes, no header (cover56.rgb's format, full
-// screen). Without the file, or with one of another size, the player shows "RECHORD" and its build.
+// screen). Without the file, or with one of another size, the player shows "GILB" and its build.
 
 import { packRgb565 } from './covers.js';
 
 export const SPLASH_W = 320;
 export const SPLASH_H = 170;
 export const SPLASH_BYTES = SPLASH_W * SPLASH_H * 2;
-export const SPLASH_DIR = 'RECHORD';
+export const SPLASH_DIR = 'GILB';
 export const SPLASH_NAME = 'SPLASH.RGB';
 
 /**

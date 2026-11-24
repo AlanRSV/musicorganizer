@@ -20,9 +20,10 @@ const utf8 = (s) => new TextEncoder().encode(s).length;
 
 // ---- firmware profiles ----
 
-test('firmwareOf defaults to ReChord and knows both', () => {
+test('firmwareOf defaults to GILB (the ReChord fork) and knows both', () => {
   assert.equal(firmwareOf('recho').name, 'RECHO');
-  assert.equal(firmwareOf('rechord').cfg, 'RECHORD.CFG');
+  assert.equal(firmwareOf('rechord').cfg, 'GILB.CFG');
+  assert.equal(firmwareOf('rechord').oldCfg, 'RECHORD.CFG', 'the name before the rename, still read');
   assert.equal(firmwareOf('nonsense'), FIRMWARES.rechord);
 });
 
@@ -57,9 +58,9 @@ test('playlist file names: RECHO unchanged, ReChord under 32 bytes and never its
   assert.ok(utf8(jp) <= 31 && !jp.includes('\uFFFD'), jp);
 });
 
-test('ReChord playlists live in RECHORD/ with paths from there', () => {
+test('GILB playlists live in GILB/ with paths from there', () => {
   const p = playlistFor('in the car typa', [M('Arctic Monkeys/AM/06 - No. 1 Party Anthem.flac')], FIRMWARES.rechord);
-  assert.equal(p.dir, 'RECHORD');
+  assert.equal(p.dir, 'GILB');
   assert.equal(p.fileName, 'in the car typa.m3u');
   assert.match(p.text, /^#EXTM3U\r\n#PLAYLIST:in the car typa\r\n#EXTINF:200,Band - Song\r\n\.\.\/Arctic Monkeys\/AM\/06 - No\. 1 Party Anthem\.flac\r\n$/);
 });
@@ -504,8 +505,8 @@ test('boot splash: fill crops to the screen, fit letterboxes; RGB565 round trip'
   for (let i = 20; i < 23; i++) assert.ok(Math.abs(back[i] - rgba[i]) <= 8);
 });
 
-test('player clock: TIME.TXT holds the local time ReChord reads', async () => {
+test('player clock: TIME.TXT holds the local time GILB reads', async () => {
   const { timeFileText, TIME_DIR, TIME_NAME } = await import('../src/playerclock.js');
   assert.equal(timeFileText(new Date(2026, 10, 23, 7, 5, 9)), '2026-11-23 07:05:09\r\n');
-  assert.equal(`${TIME_DIR}/${TIME_NAME}`, 'RECHORD/TIME.TXT');
+  assert.equal(`${TIME_DIR}/${TIME_NAME}`, 'GILB/TIME.TXT');
 });
