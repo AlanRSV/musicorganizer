@@ -112,3 +112,22 @@ test('the editor: list-row elements and their boxes', async () => {
   assert.equal(resizable(els[1]), false);
   assert.equal(boxOf(newRowElement('scroll'), 30).h, 30, 'the scroll bar: the row’s height');
 });
+
+test('[question], [slider], [info]: read, written and read back the same', async () => {
+  const { parseSections, SCREEN_KINDS, newScreenElement } = await import('../src/layouts.js');
+  for (const name of Object.keys(BUILTIN_LAYOUTS)) {
+    const s = parseSections(BUILTIN_LAYOUTS[name]);
+    assert.ok(s.question.length >= 3 && s.slider.length >= 5 && s.info.els.length === 2, name);
+    assert.equal(s.info.row, 18);
+    assert.deepEqual(parseSections(layoutFileText('Copy', s)), s, name);
+  }
+  const m = parseSections(BUILTIN_LAYOUTS.Modern);
+  assert.deepEqual(m.question[0], { kind: 'icon', x: 10, y: 28, w: 0, h: 0 });
+  assert.equal(m.slider[2].barkind, 'level');
+  assert.equal(m.slider[2].ticks, '1');
+  for (const k of SCREEN_KINDS) {
+    const e = newScreenElement(k, 'slider');
+    assert.deepEqual(parseLine(lineOf(e), 'slider'), e, k);
+  }
+  assert.equal(parseLine('cover 1 2 3', 'question'), null, 'no covers on these screens');
+});

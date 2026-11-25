@@ -28,7 +28,7 @@ import { TOKENS, BUILTINS, THEME_DIR, derive, nameProblem, cleanName, fileNameOf
 import { SCREENS, RETRO_SCREENS, PREVIEW_W, PREVIEW_H, drawPreview } from './themepreview.js';
 import { LAYOUT_DIR, LAYOUT_MAX, LAYOUT_FILES, BAND_Y, KINDS as LAYOUT_KINDS, FIELDS, FONTS, ROLES, BUILTIN_LAYOUTS,
   fullLayout, layoutFileText, newElement, drawLayout, hitTest, drawList, ROW_KINDS, LROW_MAX, LIST_Y, LIST_H, ROW_MIN,
-  ROW_MAXH, PARTS, newRowElement } from './layouts.js';
+  ROW_MAXH, PARTS, newRowElement, SCREENS as LAY_SCREENS, SCREEN_KINDS, LSCR_MAX, drawScreen, newScreenElement } from './layouts.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('tag-dialog');
@@ -2193,11 +2193,15 @@ const layEd = {
 // a layout's three screens, for the editor (a section the file lacks: the built-in's of base)
 function layoutParts(text, base = 'Modern') {
   const f = fullLayout(text, base);
-  return { els: f.np, list: f.list, header: f.header };
+  return { els: f.np, list: f.list, header: f.header, question: f.question, slider: f.slider, info: f.info };
 }
+const isOther = (s) => LAY_SCREENS.some(([id]) => id === s);   // question, slider, info
 // the elements the screen's canvas edits, and where their y counts from
 const layCur = () => (layEd.screen === 'list' ? { els: layEd.list.els, off: LIST_Y, row: layEd.list.row }
-  : layEd.screen === 'np' ? { els: layEd.els, off: 0, row: 0 } : { els: [], off: 0, row: 0 });
+  : layEd.screen === 'np' ? { els: layEd.els, off: 0, row: 0 }
+    : layEd.screen === 'info' ? { els: layEd.info.els, off: 0, row: 0 }
+      : isOther(layEd.screen) ? { els: layEd[layEd.screen], off: 0, row: 0 } : { els: [], off: 0, row: 0 });
+const layFile = () => ({ np: layEd.els, list: layEd.list, header: layEd.header, question: layEd.question, slider: layEd.slider, info: layEd.info });
 
 function layColors() {
   const [k, n] = [layEd.colors.slice(0, 1), layEd.colors.slice(2)];
@@ -2264,6 +2268,31 @@ function renderLayouts() {
   const fontsOr = (none) => [['', none], ...FONTS];
   if (L.screen === 'header') {
     props = renderHeaderParts();
+  } else if (e && isOther(L.screen)) {
+    const k = e.kind, words = (LAY_SCREENS.find(([id]) => id === L.screen) || LAY_SCREENS[0])[2];
+    const place = k === 'icon' ? num('x', 'X') + num('y', 'Y')
+      : k === 'text' ? num('x', 'X') + num('y', 'Y (baseline)') + num('w', 'Width') : num('x', 'X') + num('y', 'Y') + num('w', 'Width') + num('h', 'Height');
+    let own = '';
+    if (k === 'text') {
+      own = sel('field', 'Shows', opt(words, e.field)) + sel('font', 'Font', opt(FONTS, e.font || 'b13')) +
+        (e.font === 'px' ? sel('alt', 'When the pixel font lacks a letter or the line is too wide', opt(fontsOr('(Regular)'), e.alt || '')) : '') +
+        sel('align', 'Align', opt([['l', 'Left'], ['c', 'Centre'], ['r', 'Right']], e.align || 'l')) + sel('color', 'Colour', roles(e.color, 'text'));
+    } else if (k === 'bar') {
+      own = sel('style', 'Style', opt([['', 'Track and fill'], ['outline', 'Outlined'], ['steps', 'A box a step']], e.style || '')) +
+        (e.style === 'steps' ? '' : chk('ticks', 'A tick a step under it')) +
+        sel('color', 'Fill', roles(e.color, 'bar_fill')) + (e.style === 'steps' ? '' : sel('track', e.style === 'outline' ? 'Outline' : 'Track', roles(e.track, e.style === 'outline' ? 'text' : 'bar_track')));
+    } else if (k === 'icon') {
+      own = sel('color', 'Colour', roles(e.color, 'the question’s'));
+    } else {
+      own = sel('color', 'Colour', roles(e.color, 'divider'));
+    }
+    props = `<div style="display:flex;justify-content:space-between;align-items:center"><b style="text-transform:capitalize">${esc(k)}</b>
+        <span style="display:flex;gap:6px">
+          <button type="button" class="btn small" data-ly-act="back" title="Draw it under the others">Back</button>
+          <button type="button" class="btn small" data-ly-act="front" title="Draw it over the others">Front</button>
+          <button type="button" class="btn small danger" data-ly-act="del">Remove</button></span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${place}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;flex-direction:column">${own}</div>`;
   } else if (e && L.screen === 'list') {
     const k = e.kind;
     const place = k === 'scroll' ? num('x', 'X') : k === 'mark' || k === 'chev' ? num('x', 'X') + num('y', k === 'chev' && e.style === 'text' ? 'Y (baseline)' : 'Y')
@@ -2345,7 +2374,7 @@ function renderLayouts() {
     <div class="card" id="ly-ed" style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start">
       <div style="display:flex;flex-direction:column;gap:8px;flex:1 1 420px;min-width:0">
         <div class="chips" role="group" aria-label="Screen">
-          ${[['np', 'Now Playing'], ['list', 'Lists'], ['header', 'Header']].map(([v, n]) => `<button type="button" class="chip" data-ly-screen="${v}" aria-pressed="${L.screen === v}">${n}</button>`).join('')}</div>
+          ${[['np', 'Now Playing'], ['list', 'Lists'], ['header', 'Header'], ...LAY_SCREENS.map(([id, n]) => [id, n])].map(([v, n]) => `<button type="button" class="chip" data-ly-screen="${v}" aria-pressed="${L.screen === v}">${n}</button>`).join('')}</div>
         <canvas id="ly-cv" tabindex="0" width="${320 * 3}" height="${170 * 3}"
           style="width:${320 * 2}px;max-width:100%;border-radius:8px;background:#000;touch-action:none;cursor:${L.screen === 'header' ? 'default' : 'crosshair'};outline:none" aria-label="${L.screen === 'np' ? 'Now Playing' : 'A list'} in this layout"></canvas>
         ${L.screen === 'np' ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -2363,7 +2392,18 @@ function renderLayouts() {
         <label style="display:flex;gap:8px;align-items:center;font-size:13px">Row height
           <input class="input" type="number" id="ly-row" min="${ROW_MIN}" max="${ROW_MAXH}" value="${L.list.row}" style="width:70px">
           <span class="faint">${Math.min(8, Math.floor(LIST_H / L.list.row))} rows on the screen</span></label>
-        <div class="faint" style="font-size:12px">Every list uses these rows: Home, Library, Folders, Settings, options and pickers. The sample shows a cursor row, the playing song, a track number, radio marks, a bold row and an off row.</div>` : `
+        <div class="faint" style="font-size:12px">Every list uses these rows: Home, Library, Folders, Settings, options and pickers. The sample shows a cursor row, the playing song, a track number, radio marks, a bold row and an off row.</div>` : isOther(L.screen) ? `
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <span class="faint" style="font-size:13px">Add:</span>
+          ${SCREEN_KINDS.filter((k) => k !== 'icon' || L.screen === 'question').map((k) => `<button type="button" class="btn small" data-ly-add="${k}" style="text-transform:capitalize">${k === 'bar' ? (L.screen === 'slider' ? 'Level bar' : 'Bar') : k}</button>`).join('')}
+          <span class="faint" style="font-size:12px;margin-left:auto">${layCur().els.length} of ${LSCR_MAX}</span>
+        </div>
+        ${L.screen === 'info' ? `<label style="display:flex;gap:8px;align-items:center;font-size:13px">Line pitch
+          <input class="input" type="number" id="ly-pitch" min="10" max="60" value="${L.info.row}" style="width:70px">
+          <span class="faint">8 lines a page; place the first line, the rest follow</span></label>` : ''}
+        <div class="faint" style="font-size:12px">${L.screen === 'question' ? 'Questions: Restore defaults, the power menu, the cable question, deleting a playlist. Their choices below are list rows. The question’s icon and its “tone” colour: the warning colour for a warning, else the accent (tone: the text colour then).'
+    : L.screen === 'slider' ? 'Sliders: Brightness, Screen off after and the other number settings. The level bar shows the value from lowest to highest.'
+      : 'Info pages: About, track info, storage. “tone”: the value’s colour, the warning colour when something is off.'}</div>` : `
         <div class="faint" style="font-size:12px">The header’s parts sit from the right edge in their order; the title takes what is left. The preview shows a list’s header; Now Playing’s is on the Now Playing screen.</div>`}
       </div>
       <div style="display:flex;flex-direction:column;gap:10px;flex:1 1 280px;min-width:260px">
@@ -2408,7 +2448,8 @@ function setupLayouts() {
   const $ = (id) => document.getElementById(id);
   const canSave = !!state.root && state.fw.id === 'rechord';
   const draw = () => (L.screen === 'np' ? drawLayout(cv, L.els, layColors(), L.sel, undefined, L.header)
-    : drawList(cv, L.list, L.header, layColors(), L.screen === 'list' ? L.sel : -1));
+    : isOther(L.screen) ? drawScreen(cv, L.screen, L[L.screen], L.header, L.list, layColors(), L.sel)
+      : drawList(cv, L.list, L.header, layColors(), L.screen === 'list' ? L.sel : -1));
   const status = (s) => { L.status = s; $('ly-status').textContent = s; };
   draw();
 
@@ -2484,9 +2525,10 @@ function setupLayouts() {
 
   for (const b of document.querySelectorAll('[data-ly-add]')) {
     b.addEventListener('click', () => {
-      const els = layCur().els, max = L.screen === 'list' ? LROW_MAX : LAYOUT_MAX;
+      const els = layCur().els, max = L.screen === 'list' ? LROW_MAX : isOther(L.screen) ? LSCR_MAX : LAYOUT_MAX;
       if (els.length >= max) return status(`The player draws up to ${max} elements here.`);
-      els.push(L.screen === 'list' ? newRowElement(b.dataset.lyAdd) : newElement(b.dataset.lyAdd));
+      els.push(L.screen === 'list' ? newRowElement(b.dataset.lyAdd) : isOther(L.screen) ? newScreenElement(b.dataset.lyAdd, L.screen)
+        : newElement(b.dataset.lyAdd));
       L.sel = els.length - 1;
       render();
     });
@@ -2504,6 +2546,11 @@ function setupLayouts() {
   for (const b of document.querySelectorAll('[data-ly-screen]')) {
     b.addEventListener('click', () => { L.screen = b.dataset.lyScreen; L.sel = -1; render(); });
   }
+  $('ly-pitch')?.addEventListener('change', (ev) => {
+    const v = parseInt(ev.target.value, 10);
+    if (!Number.isNaN(v)) L.info.row = Math.max(10, Math.min(60, v));
+    render();
+  });
   $('ly-row')?.addEventListener('change', (ev) => {
     const v = parseInt(ev.target.value, 10);
     if (Number.isNaN(v)) return render();
@@ -2608,7 +2655,7 @@ function setupLayouts() {
   $('ly-download').addEventListener('click', () => {
     if (problem()) return status(problem());
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([layoutFileText(cleanName(L.name), { np: L.els, list: L.list, header: L.header })], { type: 'text/plain' }));
+    a.href = URL.createObjectURL(new Blob([layoutFileText(cleanName(L.name), layFile())], { type: 'text/plain' }));
     a.download = fileNameOf(L.name);
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -2625,7 +2672,7 @@ function setupLayouts() {
     try {
       const d = await getDir(state.root, LAYOUT_DIR, true);
       if (existing && existing.file !== fileNameOf(name)) await d.removeEntry(existing.file);
-      await writeFileData(await d.getFileHandle(fileNameOf(name), { create: true }), layoutFileText(name, { np: L.els, list: L.list, header: L.header }));
+      await writeFileData(await d.getFileHandle(fileNameOf(name), { create: true }), layoutFileText(name, layFile()));
     } catch (err) {
       return status(`Couldn’t save it: ${err.message}`);
     }

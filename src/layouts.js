@@ -27,7 +27,7 @@ export const FONTS = [['px', 'Pixel (Retro)'], ['s8', 'Small pixel'], ['b13', 'R
   ['t17', 'Large'], ['d28', 'Huge']];
 export const ROLES = ['text', 'text_dim', 'text_off', 'accent', 'on_accent', 'background', 'surface', 'divider',
   'sel_bg', 'sel_text', 'bar_fill', 'bar_track', 'badge_bg', 'badge_text', 'hires', 'danger', 'success', 'warn',
-  'value', 'scroll', 'panel'];
+  'value', 'scroll', 'panel', 'tone'];
 
 // Each font's ink above and below the baseline, and its line pitch (firmware drivers/text.h), for the editor.
 export const FONT_METRICS = {
@@ -68,6 +68,22 @@ chev 304 5 take=10
 scroll 316
 [header]
 ${HEADER_COMMON}title font=m13 y=14
+[question]
+icon 10 28
+text 28 38 272 field=line1 font=m13 color=tone
+text 28 56 272 field=line2 font=b13 color=text_dim
+box 0 63 320 1 color=divider
+[slider]
+text 16 44 288 field=label font=b13 color=text_dim
+text 0 84 320 field=value font=d28 align=c
+bar 16 100 288 8 kind=level ticks=1
+text 16 124 40 field=min font=s8 color=text_dim
+text 200 124 104 field=max font=s8 align=r color=text_dim
+text 16 150 288 field=note font=b13 color=text_dim
+[info]
+row 18
+text 10 36 118 field=label font=b13 color=text_dim
+text 130 36 182 field=value font=b13 color=tone
 `,
   Retro: `[np]
 box 3 22 314 145 color=panel
@@ -91,6 +107,20 @@ chev 299 16 style=text take=14 font=px color=text
 scroll 313 style=outline
 [header]
 ${HEADER_COMMON.replace('part percent font=s8 y=13', 'part percent font=px alt=s8 y=15')}title font=px alt=m13 y=15 np=volume
+[question]
+text 8 38 304 field=line1 font=px alt=m13 color=text
+text 8 57 304 field=line2 font=px alt=b13 color=text
+box 8 61 304 2 color=text
+[slider]
+text 8 38 304 field=label font=px alt=b13
+box 8 42 304 2 color=text
+text 0 78 320 field=value font=px align=c
+bar 8 88 304 20 kind=level style=steps color=text
+text 8 150 304 field=restore font=px alt=b13
+[info]
+row 18
+text 10 36 118 field=label font=px alt=b13
+text 130 36 182 field=value font=px alt=b13 color=tone
 `,
 };
 
@@ -99,7 +129,20 @@ const NUMS = {
   np: { text: 3, cover: 3, badge: 2, box: 4, frame: 4, bar: 4 },
   list: { select: 4, mark: 2, label: 3, value: 3, chev: 2, scroll: 1, box: 4, frame: 4 },
   header: { part: 0, title: 0 },
+  question: { text: 3, box: 4, frame: 4, bar: 4, icon: 2 },
+  slider: { text: 3, box: 4, frame: 4, bar: 4, icon: 2 },
+  info: { text: 3, box: 4, frame: 4, bar: 4, icon: 2 },
 };
+// the other screens (phase 3): each one's section, its name, the words it has
+export const SCREENS = [
+  ['question', 'Question', [['line1', 'Question'], ['line2', 'Its second line']]],
+  ['slider', 'Slider', [['label', 'Setting'], ['value', 'Value (5 / 8)'], ['min', 'Lowest'], ['max', 'Highest'],
+    ['note', 'Note (long)'], ['restore', 'Note (short)']]],
+  ['info', 'Info page', [['label', 'Label'], ['value', 'Value']]],
+];
+export const SCREEN_KINDS = ['text', 'box', 'frame', 'bar', 'icon'];
+export const LSCR_MAX = 12;
+const SCREEN_IDS = SCREENS.map(([id]) => id);
 
 function tokens(line) {
   const toks = [];
@@ -146,25 +189,26 @@ const stripComment = (raw) => raw.replace(/(^|\s)#(?=(?:[^"]*"[^"]*")*[^"]*$).*$
 /** A layout file's sections: { np: [...], list: { row, els }, header: [...] }, each null when the file
  * has none (the Look's built-in then). Lines the player would skip are skipped. */
 export function parseSections(text) {
-  const out = { np: null, list: null, header: null };
+  const out = { np: null, list: null, header: null, question: null, slider: null, info: null };
   let sec = null;
   for (const raw of String(text).split(/\r?\n/)) {
     const line = stripComment(raw);
     if (!line) continue;
     if (line[0] === '[') {
-      sec = line.startsWith('[np]') ? 'np' : line.startsWith('[list]') ? 'list' : line.startsWith('[header]') ? 'header' : null;
-      if (sec === 'np' || sec === 'header') out[sec] = [];
-      else if (sec === 'list') out.list = { row: 21, els: [] };
+      sec = ['np', 'list', 'header', ...SCREEN_IDS].find((s) => line.startsWith(`[${s}]`)) || null;
+      if (sec === 'list') out.list = { row: 21, els: [] };
+      else if (sec === 'info') out.info = { row: 18, els: [] };
+      else if (sec) out[sec] = [];
       continue;
     }
     if (!sec) continue;
-    if (sec === 'list' && /^row\s/.test(line)) {
+    if ((sec === 'list' || sec === 'info') && /^row\s/.test(line)) {
       const h = parseInt(line.slice(4), 10) || 0;
-      out.list.row = Math.max(ROW_MIN, Math.min(ROW_MAXH, h));
+      out[sec].row = sec === 'list' ? Math.max(ROW_MIN, Math.min(ROW_MAXH, h)) : Math.max(10, Math.min(60, h));
       continue;
     }
-    const arr = sec === 'list' ? out.list.els : out[sec];
-    if (arr.length >= (sec === 'np' ? LAYOUT_MAX : sec === 'list' ? LROW_MAX : LHDR_MAX)) continue;
+    const arr = sec === 'list' || sec === 'info' ? out[sec].els : out[sec];
+    if (arr.length >= (sec === 'np' ? LAYOUT_MAX : sec === 'list' ? LROW_MAX : sec === 'header' ? LHDR_MAX : LSCR_MAX)) continue;
     const e = parseLine(line, sec);
     if (e) arr.push(e);
   }
@@ -179,12 +223,12 @@ export function parseLayout(text) {
 /** A layout with every section: the file's, the rest from a built-in (name). */
 export function fullLayout(text, base = 'Modern') {
   const f = parseSections(text), b = parseSections(BUILTIN_LAYOUTS[base] || BUILTIN_LAYOUTS.Modern);
-  return { np: f.np || b.np, list: f.list || b.list, header: f.header || b.header };
+  return Object.fromEntries(Object.keys(b).map((k) => [k, f[k] || b[k]]));
 }
 
 const OPTS = ['field', 'text', 'font', 'alt', 'align', 'color', 'track', 'wrap', 'up', 'grow', 'flow', 'tint',
   'noart', 'pause', 'style', 'hires', 'numx', 'numw', 'numy', 'numfont', 'icons', 'on', 'bold', 'after', 'gap',
-  'max', 'take', 'y', 'np'];
+  'max', 'take', 'y', 'np', 'ticks'];
 const NO_PLACE = new Set(['part', 'title']);
 
 /** One element as its line. */
@@ -207,6 +251,9 @@ export function layoutFileText(name, lay) {
   if (L.np) lines.push('[np]', ...L.np.map(lineOf));
   if (L.list) lines.push('[list]', `row ${L.list.row}`, ...L.list.els.map(lineOf));
   if (L.header) lines.push('[header]', ...L.header.map(lineOf));
+  if (L.question) lines.push('[question]', ...L.question.map(lineOf));
+  if (L.slider) lines.push('[slider]', ...L.slider.map(lineOf));
+  if (L.info) lines.push('[info]', `row ${L.info.row}`, ...L.info.els.map(lineOf));
   return lines.join('\r\n') + '\r\n';
 }
 
@@ -220,7 +267,7 @@ export function boxOf(e, row = 21) {
   switch (e.kind) {
     case 'text': case 'label': case 'value': return text(e.font);
     case 'badge': return { x: e.x < 0 ? 0 : e.x, y: e.y, w: 40, h: 11 };
-    case 'mark': return { x: e.x, y: e.y, w: 12, h: 12 };
+    case 'mark': case 'icon': return { x: e.x, y: e.y, w: 12, h: 12 };
     case 'chev': return e.style === 'text' ? { ...text(e.font), w: 9 } : { x: e.x, y: e.y, w: 7, h: 11 };
     case 'scroll': return { x: e.x, y: 0, w: e.style === 'outline' ? 6 : 3, h: row };
     default: return { x: e.x, y: e.y, w: e.w, h: e.kind === 'cover' ? e.w : e.h };
@@ -228,7 +275,7 @@ export function boxOf(e, row = 21) {
 }
 
 /** Whether an element has a size the editor's corner handle changes. */
-export const resizable = (e) => !['badge', 'mark', 'chev', 'scroll'].includes(e.kind);
+export const resizable = (e) => !['badge', 'mark', 'chev', 'scroll', 'icon'].includes(e.kind);
 
 // ---- the previews: drawn as the player draws them, in the browser's fonts ----
 export const SAMPLE = {
@@ -301,6 +348,9 @@ function icon(g, name, x, y, col) {
       return;
     case 'lock': g.strokeRect(x + 3.5, y + 1.5, 5, 5); g.fillRect(x + 2, y + 5, 8, 6); return;
     case 'note': g.font = cfont('b13'); g.textAlign = 'left'; g.fillText('♫', x, y + 11); return;
+    case 'warn':
+      g.moveTo(x + 6, y + 1); g.lineTo(x + 11.5, y + 11); g.lineTo(x + 0.5, y + 11); g.closePath(); g.stroke();
+      g.fillRect(x + 5.5, y + 4.5, 1.2, 3.5); g.fillRect(x + 5.5, y + 9, 1.2, 1.2); return;
     default: g.strokeRect(x + 1.5, y + 1.5, 9, 9); g.fillRect(x + 4, y + 4, 4, 4);   // a section's icon
   }
 }
@@ -514,6 +564,90 @@ export function drawList(canvas, list, header, c, sel = -1, rows = SAMPLE_ROWS) 
   if (sel >= 0 && els[sel]) {
     const b = boxOf(els[sel], row);
     selection(g, { ...b, y: b.y + LIST_Y }, resizable(els[sel]));
+  }
+}
+
+// ---- the other screens (phase 3): [question], [slider], [info] ----
+export const SCREEN_SAMPLE = {
+  question: { title: 'Restore defaults', words: { line1: 'Restore the default settings?', line2: 'Volume, folders and the paired device stay' } },
+  slider: { title: 'Brightness', v: 5, lo: 1, hi: 8, words: { label: 'Brightness', value: '5 / 8', min: '1', max: '8',
+    note: 'Changes apply as you press. CANCEL restores 8 / 8.', restore: 'CANCEL restores 8 / 8' } },
+  info: { title: 'About', lines: [['Firmware', 'GILB Nov 25 2026'], ['Board', '8 GB (HIFIEC)'], ['Battery', '100 %'],
+    ['Uptime', '0 h 12 min'], ['Bluetooth', 'Off', 1], ['Display', 'ST7789']] },
+};
+
+// a screen's elements (as ui/nav.c lay_screen_draw): words, the bar's level, its icon, LCOL_TONE as tone
+function drawEls(g, els, c, x, dy = 0) {
+  for (const e of els) {
+    const y = e.y + dy;
+    const col = e.color === 'tone' ? x.tone : roleOf(c, e.color, e.kind === 'box' || e.kind === 'frame' ? c.divider : c.text);
+    if (e.kind === 'box') { g.fillStyle = col; g.fillRect(e.x, y, e.w, e.h); }
+    else if (e.kind === 'frame') { g.strokeStyle = col; g.lineWidth = 1; g.strokeRect(e.x + 0.5, y + 0.5, e.w - 1, e.h - 1); }
+    else if (e.kind === 'icon') { if (x.icon) icon(g, x.icon, e.x, y, e.color ? col : x.iconC); }
+    else if (e.kind === 'bar') {
+      const span = x.hi > x.lo ? x.hi - x.lo : 1, k = (x.v ?? 0) - (x.lo ?? 0), f = Math.round(e.w * k / span);
+      const fc = e.color ? col : c.bar_fill;
+      if (e.style === 'steps') {
+        const sw = Math.floor(e.w / (span + 1));
+        for (let j = 0; j <= span; j++) {
+          if (j <= k) { g.fillStyle = fc; g.fillRect(e.x + sw * j, y, sw - 4, e.h); }
+          else { g.strokeStyle = fc; g.lineWidth = 1; g.strokeRect(e.x + sw * j + 0.5, y + 0.5, sw - 5, e.h - 1); }
+        }
+        continue;
+      }
+      if (e.style === 'outline') {
+        g.strokeStyle = roleOf(c, e.track, c.text); g.lineWidth = 1; g.strokeRect(e.x + 0.5, y + 0.5, e.w - 1, e.h - 1);
+        g.fillStyle = fc; if (f > 2) g.fillRect(e.x + 2, y + 2, Math.min(f, e.w - 2) - 2, e.h - 4);
+      } else {
+        g.fillStyle = roleOf(c, e.track, c.bar_track); g.fillRect(e.x, y, e.w, e.h);
+        g.fillStyle = fc; g.fillRect(e.x, y, f, e.h);
+        g.fillStyle = c.text; g.fillRect(e.x + f - 2, y - 4, 4, +e.h + 8);
+      }
+      if (e.ticks === '1') { g.fillStyle = c.text_dim; for (let j = 0; j <= span; j++) g.fillRect(e.x + Math.round(e.w * j / span), y + +e.h + 2, 1, 3); }
+    } else if (e.kind === 'text') {
+      const s = x.words[e.field] || '';
+      if (!s) continue;
+      const al = e.align === 'c' ? 'center' : e.align === 'r' ? 'right' : 'left';
+      g.save(); g.beginPath(); g.rect(e.x, y - 40, e.w, 60); g.clip();
+      g.font = cfont(e.font || 'b13'); g.fillStyle = col; g.textAlign = al;
+      g.fillText(s, al === 'center' ? e.x + e.w / 2 : al === 'right' ? e.x + e.w : e.x, y);
+      g.restore();
+    }
+  }
+}
+
+/** Draw one of the other screens (id: question, slider, info) from its section (sec: elements; info:
+ * { row, els }), with the header and, under a question, two list rows. sel: the selected element. */
+export function drawScreen(canvas, id, sec, header, list, c, sel = -1) {
+  const g = canvas.getContext('2d', { willReadFrequently: true });
+  g.setTransform(canvas.width / 320, 0, 0, canvas.height / 170, 0, 0);
+  const S = SCREEN_SAMPLE[id];
+  drawHeader(g, header, c, { title: S.title });
+  g.fillStyle = c.background;
+  g.fillRect(0, 20, 320, 150);
+  const els = id === 'info' ? sec.els : sec;
+  if (id === 'question') {
+    drawEls(g, els, c, { words: S.words, icon: 'warn', iconC: c.warn, tone: c.warn });
+    const rows = [{ icon: 1, t: 'Restore defaults' }, { icon: 1, t: 'Keep my settings' }];
+    rows.forEach((r, i) => drawRow(g, list.els, list.row, r, 64 + i * list.row, i === 1, c));
+  } else if (id === 'slider') {
+    drawEls(g, els, c, { ...S, tone: c.text });
+  } else {
+    S.lines.forEach(([label, value, off], i) => drawEls(g, els, c, { words: { label, value }, tone: off ? c.warn : c.text }, sec.row * i));
+  }
+  if (sel >= 0 && els[sel]) selection(g, boxOf(els[sel]), resizable(els[sel]));
+}
+
+/** A new element of a kind for one of the other screens. */
+export function newScreenElement(kind, id) {
+  const field = (SCREENS.find(([s]) => s === id) || SCREENS[0])[2][0][0];
+  switch (kind) {
+    case 'text': return { kind, x: 20, y: 90, w: 200, h: 0, field, font: 'b13' };
+    case 'box': return { kind, x: 20, y: 60, w: 280, h: 2, color: 'divider' };
+    case 'frame': return { kind, x: 20, y: 60, w: 280, h: 40, color: 'divider' };
+    case 'bar': return { kind, x: 20, y: 110, w: 280, h: 8, barkind: 'level' };
+    case 'icon': return { kind, x: 10, y: 28, w: 0, h: 0 };
+    default: return null;
   }
 }
 
