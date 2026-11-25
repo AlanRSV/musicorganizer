@@ -2193,7 +2193,8 @@ const layEd = {
 // a layout's three screens, for the editor (a section the file lacks: the built-in's of base)
 function layoutParts(text, base = 'Modern') {
   const f = fullLayout(text, base);
-  return { els: f.np, list: f.list, header: f.header, question: f.question, slider: f.slider, info: f.info };
+  return { els: f.np, list: f.list, header: f.header, question: f.question, slider: f.slider, info: f.info, lyrics: f.lyrics,
+    next: f.next, spectrum: f.spectrum, eq: f.eq, rename: f.rename };
 }
 const isOther = (s) => LAY_SCREENS.some(([id]) => id === s);   // question, slider, info
 // the elements the screen's canvas edits, and where their y counts from
@@ -2201,7 +2202,8 @@ const layCur = () => (layEd.screen === 'list' ? { els: layEd.list.els, off: LIST
   : layEd.screen === 'np' ? { els: layEd.els, off: 0, row: 0 }
     : layEd.screen === 'info' ? { els: layEd.info.els, off: 0, row: 0 }
       : isOther(layEd.screen) ? { els: layEd[layEd.screen], off: 0, row: 0 } : { els: [], off: 0, row: 0 });
-const layFile = () => ({ np: layEd.els, list: layEd.list, header: layEd.header, question: layEd.question, slider: layEd.slider, info: layEd.info });
+const layFile = () => ({ np: layEd.els, list: layEd.list, header: layEd.header, question: layEd.question, slider: layEd.slider, info: layEd.info,
+  lyrics: layEd.lyrics, next: layEd.next, spectrum: layEd.spectrum, eq: layEd.eq, rename: layEd.rename });
 
 function layColors() {
   const [k, n] = [layEd.colors.slice(0, 1), layEd.colors.slice(2)];
@@ -2273,10 +2275,30 @@ function renderLayouts() {
     const place = k === 'icon' ? num('x', 'X') + num('y', 'Y')
       : k === 'text' ? num('x', 'X') + num('y', 'Y (baseline)') + num('w', 'Width') : num('x', 'X') + num('y', 'Y') + num('w', 'Width') + num('h', 'Height');
     let own = '';
+    const ownWords = e.text !== undefined && e.text !== '';
     if (k === 'text') {
-      own = sel('field', 'Shows', opt(words, e.field)) + sel('font', 'Font', opt(FONTS, e.font || 'b13')) +
-        (e.font === 'px' ? sel('alt', 'When the pixel font lacks a letter or the line is too wide', opt(fontsOr('(Regular)'), e.alt || '')) : '') +
-        sel('align', 'Align', opt([['l', 'Left'], ['c', 'Centre'], ['r', 'Right']], e.align || 'l')) + sel('color', 'Colour', roles(e.color, 'text'));
+      own = sel('field', 'Shows', opt([...words, ['', 'Words of my own']], ownWords ? '' : e.field)) +
+        (ownWords || e.field === '' ? `<label style="display:flex;flex-direction:column;gap:2px;font-size:12px">Words
+          <input class="input" data-ly-words value="${esc(e.text ?? '')}" maxlength="40"></label>` : '') +
+        (['lyric', 'upnext', 'upnum', 'letter'].includes(e.field) ? num('at', e.field === 'lyric' ? 'Line (0: now, −1: before, 1: after)' : e.field === 'letter' ? 'Letter (0: the chosen one)' : 'Song (0: the next)') : '') +
+        sel('font', 'Font', opt(FONTS, e.font || 'b13')) +
+        (e.font === 'px' ? sel('alt', 'When the pixel font lacks a letter', opt(fontsOr('(Regular)'), e.alt || '')) +
+          chk('wide', 'That font too when the line is too wide (else it is cut)', 'alt') : '') +
+        sel('align', 'Align', opt([['l', 'Left'], ['c', 'Centre'], ['r', 'Right']], e.align || 'l')) + sel('color', 'Colour', roles(e.color, 'text')) +
+        chk('wrap', 'Two lines when long', '2') +
+        (e.wrap === '2' ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${num('up', 'First line up by')}${num('pitch', 'Line pitch (0: the font’s)')}${num('grow', 'Later ones down by')}</div>` : '') +
+        chk('flow', 'Moves down when a two-line text wraps') + chk('caps', 'In capitals');
+    } else if (k === 'bar' && e.barkind === 'spectrum') {
+      own = `<div class="faint" style="font-size:12px">The Spectrum’s 24 bars, a bar every width / 24 px.</div>` +
+        sel('style', 'Style', opt([['', 'Bars and peaks'], ['steps', 'LCD segments']], e.style || '')) +
+        sel('color', 'Bars', roles(e.color, 'accent')) + sel('track', 'Peaks', roles(e.track, 'text')) +
+        (e.style === 'steps' ? sel('off', 'Unlit segments', roles(e.off, 'text_off')) : '') + sel('back', 'Background', roles(e.back, 'background'));
+    } else if (k === 'bar' && e.barkind === 'eq') {
+      own = `<div class="faint" style="font-size:12px">The ten bands, one every width / 10 px; 0 dB at its middle.</div>` +
+        sel('style', 'Style', opt([['', 'Track and fill'], ['steps', 'LCD segments']], e.style || '')) +
+        num('labels', 'Labels’ baseline (170: none)') + sel('font', 'Labels’ font', opt(FONTS, e.font || 'b13')) +
+        sel('color', e.style === 'steps' ? 'Lit' : 'Fill', roles(e.color, e.style === 'steps' ? 'text' : 'bar_fill')) +
+        sel('track', e.style === 'steps' ? 'Unlit' : 'Track', roles(e.track, e.style === 'steps' ? 'text_off' : 'bar_track'));
     } else if (k === 'bar') {
       own = sel('style', 'Style', opt([['', 'Track and fill'], ['outline', 'Outlined'], ['steps', 'A box a step']], e.style || '')) +
         (e.style === 'steps' ? '' : chk('ticks', 'A tick a step under it')) +
@@ -2284,7 +2306,9 @@ function renderLayouts() {
     } else if (k === 'icon') {
       own = sel('color', 'Colour', roles(e.color, 'the question’s'));
     } else {
-      own = sel('color', 'Colour', roles(e.color, 'divider'));
+      own = sel('color', 'Colour', roles(e.color, 'divider')) +
+        (k === 'box' ? sel('field', 'Only while it has words', opt([['', '(always)'], ...words], e.field || '')) +
+          (e.field ? num('at', 'Its line (at=)') : '') + chk('stretch', 'Taller when a two-line text wraps') : '');
     }
     props = `<div style="display:flex;justify-content:space-between;align-items:center"><b style="text-transform:capitalize">${esc(k)}</b>
         <span style="display:flex;gap:6px">
@@ -2403,7 +2427,12 @@ function renderLayouts() {
           <span class="faint">8 lines a page; place the first line, the rest follow</span></label>` : ''}
         <div class="faint" style="font-size:12px">${L.screen === 'question' ? 'Questions: Restore defaults, the power menu, the cable question, deleting a playlist. Their choices below are list rows. The question’s icon and its “tone” colour: the warning colour for a warning, else the accent (tone: the text colour then).'
     : L.screen === 'slider' ? 'Sliders: Brightness, Screen off after and the other number settings. The level bar shows the value from lowest to highest.'
-      : 'Info pages: About, track info, storage. “tone”: the value’s colour, the warning colour when something is off.'}</div>` : `
+      : ({ info: 'Info pages: About, track info, storage. “tone”: the value’s colour, the warning colour when something is off.',
+        lyrics: 'Now Playing’s Lyrics view (BACK from the cover). A lyric line’s “at”: 0 the line now, −1 the one before, 1, 2 the ones after. A two-line line moves the flow=1 ones down; a box with “stretch” grows with it. In the pixel font: “-” between title and artist, “...” for a gap, “No lyrics”.',
+        next: 'Now Playing’s Up Next view. A song to come’s “at”: 0 the next. Words of your own for headings; “In capitals” for SHUFFLE.',
+        spectrum: 'Now Playing’s Spectrum view: its bar of kind “spectrum” draws the 24 bars; words and boxes around it are yours.',
+        eq: 'Settings › Playback › EQ › Custom: its bar of kind “eq” draws the ten bands and their labels.',
+        rename: 'The name entry (Rename playlist): the name so far, the letters (at=: from the chosen one), the keys’ hint.' })[L.screen] || ''}</div>` : `
         <div class="faint" style="font-size:12px">The header’s parts sit from the right edge in their order; the title takes what is left. The preview shows a list’s header; Now Playing’s is on the Now Playing screen.</div>`}
       </div>
       <div style="display:flex;flex-direction:column;gap:10px;flex:1 1 280px;min-width:260px">

@@ -91,12 +91,12 @@ test('[list] and [header]: kinds of the other sections are skipped, row heights 
 
 test('the built-in layouts are the firmware’s, word for word (when the firmware is next to Echo Library)', async () => {
   const fs = await import('node:fs');
-  const url = new URL('../../ReChord/firmware/ui/layout.c', import.meta.url);
+  const url = new URL('../../ReChord/firmware/ui/layout_text.c', import.meta.url);
   if (!fs.existsSync(url)) return;
   const src = fs.readFileSync(url, 'utf8');
-  for (const [name, v] of [['Modern', 'k_modern'], ['Retro', 'k_retro']]) {
-    const m = src.match(new RegExp(`static const char ${v}\\[\\] =([\\s\\S]*?);\\r?\\n`));
-    const text = [...m[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1].replace(/\\n/g, '\n')).join('');
+  for (const [name, v] of [['Modern', 'k_lay_modern'], ['Retro', 'k_lay_retro']]) {
+    const m = src.match(new RegExp(`const char ${v}\\[\\] =([\\s\\S]*?);\\r?\\n`));
+    const text = [...m[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1].replace(/\\n/g, '\n').replace(/\\"/g, '"')).join('');
     assert.equal(BUILTIN_LAYOUTS[name], text, name);
   }
 });
@@ -130,4 +130,25 @@ test('[question], [slider], [info]: read, written and read back the same', async
     assert.deepEqual(parseLine(lineOf(e), 'slider'), e, k);
   }
   assert.equal(parseLine('cover 1 2 3', 'question'), null, 'no covers on these screens');
+});
+
+test('[lyrics], [next], [spectrum], [eq], [rename]: read, written and read back the same', async () => {
+  const { parseSections, newScreenElement, SCREEN_KINDS } = await import('../src/layouts.js');
+  for (const name of Object.keys(BUILTIN_LAYOUTS)) {
+    const s = parseSections(BUILTIN_LAYOUTS[name]);
+    for (const id of ['lyrics', 'next', 'spectrum', 'eq', 'rename']) assert.ok(s[id] && s[id].length, `${name} ${id}`);
+    assert.ok(s.next.length <= 16 && s.rename.length <= 16, 'within the player\'s 16 elements');
+    assert.deepEqual(parseSections(layoutFileText('Copy', s)), s, name);
+  }
+  const m = parseSections(BUILTIN_LAYOUTS.Modern), r = parseSections(BUILTIN_LAYOUTS.Retro);
+  assert.equal(m.lyrics.find((e) => e.wrap === '2').pitch, '20');
+  assert.equal(r.lyrics.find((e) => e.kind === 'box' && e.field === 'lyric').stretch, '1');
+  assert.equal(m.next.find((e) => e.text).text, 'UP NEXT', 'words of its own');
+  assert.equal(r.spectrum[0].barkind, 'spectrum');
+  assert.equal(r.spectrum[0].back, 'panel');
+  assert.equal(m.eq[1].labels, '152');
+  for (const k of SCREEN_KINDS) {
+    const e = newScreenElement(k, 'eq');
+    assert.deepEqual(parseLine(lineOf(e), 'eq'), e, k);
+  }
 });
