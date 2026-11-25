@@ -24,7 +24,7 @@ export function playlistFileName(name, fw = FIRMWARES.recho) {
 }
 
 /** Path from folder `fromDir` to `path` (both relative to the root, '/'-separated). */
-function relativePath(fromDir, path) {
+export function relativePath(fromDir, path) {
   const from = fromDir ? fromDir.split('/') : [];
   const to = path.split('/');
   let i = 0;
@@ -198,6 +198,29 @@ export function buildM3u(name, matches) {
 }
 
 /**
+ * The file a playlist line points at, for a list in folder `listDir`: { rooted, form, back } —
+ * rooted: its path from the root ('/'-separated); form(x): path x written the way the line was
+ * (relative, "/x" or "X:/x"); back: the line used '\'. Null for blank lines, comments, URLs and
+ * device paths ("/Internal/...", "/SD/...").
+ */
+export function lineTarget(line, listDir = '') {
+  line = String(line ?? '').trim();
+  if (!line || line.startsWith('#') || /^[a-z][a-z0-9+.-]*:\/\//i.test(line)) return null;
+  const back = line.includes('\\') && !line.includes('/');
+  const p = line.replace(/\\/g, '/');
+  const drive = p.match(/^([A-Za-z]:)\/(.*)$/);
+  if (drive) return { rooted: drive[2], form: (x) => `${drive[1]}/${x}`, back };
+  if (/^\/(internal|sd)\//i.test(p)) return null;
+  if (p.startsWith('/')) return { rooted: p.replace(/^\/+/, ''), form: (x) => `/${x}`, back };
+  const segs = listDir ? listDir.split('/') : [];
+  for (const s of p.split('/')) {
+    if (s === '..') segs.pop();
+    else if (s && s !== '.') segs.push(s);
+  }
+  return { rooted: segs.join('/'), form: (x) => relativePath(listDir, x), back };
+}
+
+/**
  * Point a playlist's entries at files that moved. `moves` maps old -> new paths (relative to the
  * root, '/'-separated; looked up case-insensitively); `listDir` is the folder the playlist is in.
  * Reads the path forms ReChord reads: relative ("..", "."), from the root ("/x", "\x", "X:\x"),
@@ -212,27 +235,12 @@ export function rewriteM3u(text, moves, listDir = '') {
   for (let i = 0; i < parts.length; i += 2) {
     const raw = parts[i];
     const line = raw.trim();
-    if (!line || line.startsWith('#') || /^[a-z][a-z0-9+.-]*:\/\//i.test(line)) continue;
-    const back = line.includes('\\') && !line.includes('/');
-    const p = line.replace(/\\/g, '/');
-    let rooted, form;
-    const drive = p.match(/^([A-Za-z]:)\/(.*)$/);
-    if (drive) { rooted = drive[2]; form = (x) => `${drive[1]}/${x}`; }
-    else if (/^\/(internal|sd)\//i.test(p)) continue;
-    else if (p.startsWith('/')) { rooted = p.replace(/^\/+/, ''); form = (x) => `/${x}`; }
-    else {
-      const segs = listDir ? listDir.split('/') : [];
-      for (const s of p.split('/')) {
-        if (s === '..') segs.pop();
-        else if (s && s !== '.') segs.push(s);
-      }
-      rooted = segs.join('/');
-      form = (x) => relativePath(listDir, x);
-    }
-    const to = byLower.get(rooted.toLowerCase());
+    const target = lineTarget(line, listDir);
+    if (!target) continue;
+    const to = byLower.get(target.rooted.toLowerCase());
     if (!to) continue;
-    let out = form(to);
-    if (back) out = out.replace(/\//g, '\\');
+    let out = target.form(to);
+    if (target.back) out = out.replace(/\//g, '\\');
     parts[i] = raw.replace(line, () => out);   // (a function: no "$&" patterns from file names)
     changed++;
   }

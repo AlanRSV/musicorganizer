@@ -1,14 +1,16 @@
 import { updateBuffer } from 'music-metadata';
 import {
   PLAYABLE_EXT, extOf, stemOf, groupAlbums, detectIssues, planMoves, buildPath,
-  formatBytes, formatDuration, formatLabel, sanitizeSegment, FIRMWARES, firmwareOf, isPlayable,
+  formatBytes, formatDuration, formatLabel, sanitizeSegment, FIRMWARES, firmwareOf, isPlayable, naturalCompare,
 } from './rules.js';
 import {
   walk, applyPlan, removeEmptyDirs, readTextFile, writeFileData, ensureWritePermission, moveFile, getDir,
   listPlaylistFiles,
 } from './fsops.js';
 import { readAll, readTrack, loadCover } from './scan.js';
-import { readPlaylistRows, matchPlaylist, playlistFor, rewriteM3u, missingCsv, RECHORD_LISTS } from './playlists.js';
+import { readPlaylistRows, playlistFileName, rewriteM3u, missingCsv, RECHORD_LISTS } from './playlists.js';
+import { newId, parseM3u, listTitle, resolveEntries, entryLabel, buildListText, limitsFor, checkList, insertAt, moveIds,
+  nudgeIds, removeIds, followMoves, History, searchWords, trackMatches } from './plbuild.js';
 import { coverPlan, COVER_NAME, COVER_FILE, COVER_MAX } from './covers.js';
 import { makeCovers, applyCoverPlan, prepareCover, setAlbumCover, folderImageUrl, albumHasCover } from './coverart.js';
 import { searchAlbums, downloadCover, coverUrls, rankMatches } from './coversearch.js';
@@ -61,13 +63,18 @@ const state = {
   busy: false,
   cfg: null,
   cfgFile: '',               // the settings file read: the firmware's, or GILB's old name (RECHORD.CFG)
-  playlists: loadPlaylists(),
-  playlist: null, // selected playlist id
-  plFilter: 'all',
+  playlists: loadPlaylists(),  // drafts in this browser: { id, name, entries, file? }
+  plFiles: null,               // the player's list files (null: not read yet)
+  ed: null,                    // the playlist open in the editor
+  plQuery: '',                 // the editor's library search
+  plOpen: new Set(),           // albums opened in the editor's library
 };
 
 function loadPlaylists() {
-  try { return JSON.parse(localStorage.getItem('echo.playlists') || '[]'); } catch { return []; }
+  let lists;
+  try { lists = JSON.parse(localStorage.getItem('echo.playlists') || '[]'); } catch { return []; }
+  // Imported lists from before the builder kept only their rows.
+  return lists.map((p) => (p.entries ? p : { id: p.id, name: p.name, entries: (p.rows || []).map((row) => ({ id: newId(), row })) }));
 }
 function savePlaylists() {
   try { localStorage.setItem('echo.playlists', JSON.stringify(state.playlists)); } catch { toast('Couldn’t save playlists in this browser.'); }
@@ -150,6 +157,7 @@ async function scan(root) {
   const entries = await walk(root, (n) => renderScanning(`Found ${n} files…`, 0));
   state.coverDirs = entries.coverDirs;
   state.leftovers = findLeftovers(entries.dirs);
+  state.plFiles = null;
   renderScanning(`Reading tags from ${entries.length} files…`, 0);
   state.tracks = await readAll(entries, (done, total) => renderScanning(`Reading tags… ${done} of ${total}`, done / total));
   state.cfg = await readCfg(root);
@@ -1600,89 +1608,408 @@ function openTagCheck(album) {
 }
 
 // ----- Playlists -----
-function playlistMatches(pl) {
-  return matchPlaylist(pl.rows, state.tracks.filter(playable));
+// Two kinds of list: files on the player (in its lists folder: GILB/, or beside the music for
+// RECHO), edited in memory and written with Save; and drafts in this browser (new and imported
+// lists), kept in localStorage as you edit. A draft saved with no songs still missing becomes the
+// player's file; one with missing songs stays, so Rescan can find them later.
+const libTracks = () => state.tracks.filter(playable);
+const plDir = () => state.fw.listsDir || '';
+const edNow = () => state.ed?.hist.now;
+const edDirty = () => !!state.ed && state.ed.kind === 'file' && state.ed.hist.now !== state.ed.saved;
+const fmtNum = (n) => n.toLocaleString('en-US');
+
+/** The player's list files, read when the page opens (state.plFiles: null = not read yet). */
+async function loadPlayerLists() {
+  if (!state.root || state.plFiles === 'loading') return;
+  state.plFiles = 'loading';
+  const out = [];
+  for (const f of await listPlaylistFiles(state.root, plDir())) {
+    try {
+      const { name, entries } = parseM3u(await (await f.handle.getFile()).text(), plDir());
+      out.push({ file: f.name, title: listTitle(f.name, name), count: entries.length });
+    } catch (e) {
+      console.error('playlist', f.name, e);
+    }
+  }
+  out.sort((a, b) => (/^favorite\./i.test(b.file) - /^favorite\./i.test(a.file)) || naturalCompare(a.title, b.title));
+  state.plFiles = out;
+  if (state.view === 'playlists') rerenderKeepScroll();
+}
+
+function rerenderKeepScroll() {
+  const keep = ['pl-lib', 'pl-list'].map((id) => [id, document.getElementById(id)?.scrollTop || 0]);
+  const y = window.scrollY;
+  const focused = document.activeElement?.id;
+  render();
+  keep.forEach(([id, top]) => { const el = document.getElementById(id); if (el) el.scrollTop = top; });
+  window.scrollTo(0, y);
+  if (focused === 'pl-q') document.getElementById('pl-q')?.focus();
+}
+
+function openEditor({ kind, file = null, draftId = null, name, entries }) {
+  const now = { name, entries };
+  state.ed = { kind, file, draftId, hist: new History(now), saved: now, sel: new Set(), anchor: null };
+  state.plQuery = '';
+  render();
+  window.scrollTo(0, 0);
+}
+
+async function openPlayerList(file) {
+  try {
+    const dir = await getDir(state.root, plDir());
+    const text = await (await (await dir.getFileHandle(file)).getFile()).text();
+    const { name, entries } = parseM3u(text, plDir());
+    openEditor({ kind: 'file', file, name: listTitle(file, name), entries });
+  } catch (e) {
+    toast(`Couldn't open ${file}: ${e.message}`);
+  }
+}
+
+function openDraft(id) {
+  const d = state.playlists.find((p) => p.id === id);
+  if (d) openEditor({ kind: 'draft', file: d.file || null, draftId: d.id, name: d.name, entries: d.entries });
+}
+
+function newDraft(name, entries) {
+  const d = { id: `${Date.now()}`, name, entries, createdAt: new Date().toISOString() };
+  state.playlists.push(d);
+  savePlaylists();
+  openEditor({ kind: 'draft', draftId: d.id, name, entries });
+}
+
+/** One edit: the list's next state, kept for undo; drafts are stored at once. */
+function edit(next, { keepSel = false } = {}) {
+  const ed = state.ed;
+  ed.hist.push(next);
+  if (!keepSel) ed.sel = new Set([...ed.sel].filter((id) => next.entries.some((e) => e.id === id)));
+  afterEdit();
+}
+
+function afterEdit() {
+  const ed = state.ed;
+  if (ed.kind === 'draft') {
+    const d = state.playlists.find((p) => p.id === ed.draftId);
+    if (d) { d.name = ed.hist.now.name; d.entries = ed.hist.now.entries; savePlaylists(); }
+  }
+  rerenderKeepScroll();
+}
+
+function undoEdit(redo = false) {
+  const ed = state.ed;
+  if (!ed || !(redo ? ed.hist.redo() : ed.hist.undo())) return;
+  ed.sel = new Set([...ed.sel].filter((id) => ed.hist.now.entries.some((e) => e.id === id)));
+  afterEdit();
+}
+
+/** Add library songs at `index` (the end when missing); asks before adding a second copy. */
+function addTracks(tracks, index) {
+  const { name, entries } = edNow();
+  const inList = new Set(resolveEntries(entries, libTracks()).filter((r) => r.track).map((r) => r.track.path.toLowerCase()));
+  let add = tracks;
+  const dups = tracks.filter((t) => inList.has(t.path.toLowerCase()));
+  let note = '';
+  if (dups.length === tracks.length) {
+    const what = tracks.length === 1 ? `“${tracks[0].tags?.title || tracks[0].name}” is` : `All ${tracks.length} songs are`;
+    if (!confirm(`${what} already in this playlist. Add ${tracks.length === 1 ? 'it' : 'them'} again?`)) return;
+  } else if (dups.length) {
+    add = tracks.filter((t) => !inList.has(t.path.toLowerCase()));
+    note = ` (${dups.length} already in the list skipped)`;
+  }
+  const items = add.map((t) => ({ id: newId(), path: t.path }));
+  edit({ name, entries: insertAt(entries, items, index) });
+  state.ed.sel = new Set(items.map((e) => e.id));
+  rerenderKeepScroll();
+  toast(`Added ${items.length} song${items.length === 1 ? '' : 's'}${note}.`, 2000);
+}
+
+const albumTracks = (key) => (state.albums.find((a) => a.key === key)?.tracks || []).filter(playable);
+const trackById = (id) => state.tracks.find((t) => t.id === Number(id));
+
+function removeSelected(ids = [...state.ed.sel]) {
+  if (!ids.length) return;
+  const { name, entries } = edNow();
+  edit({ name, entries: removeIds(entries, ids) });
+}
+
+async function saveEditor() {
+  const ed = state.ed;
+  if (!ed || !(await needWrite())) return;
+  const { name, entries } = ed.hist.now;
+  const dirPath = plDir();
+  const fileName = ed.file || playlistFileName(name, state.fw);
+  const where = dirPath ? `${dirPath}/${fileName}` : fileName;
+  const res = resolveEntries(entries, libTracks());
+  const out = buildListText(name, res, limitsFor(state.fw));
+  try {
+    const dir = await getDir(state.root, dirPath, true);
+    let exists = true;
+    try { await dir.getFileHandle(fileName); } catch { exists = false; }
+    if (exists && !ed.file && !confirm(`There's already a playlist file “${where}”. Replace it?`)) return;
+    if (!exists && dirPath) {
+      const lists = await listPlaylistFiles(state.root, dirPath);
+      if (lists.length >= RECHORD_LISTS.maxLists && !confirm(`${dirPath}/ already has ${lists.length} playlists. ${state.fw.name} shows only ${RECHORD_LISTS.maxLists} (its favourites included), so this one may not show. Save anyway?`)) return;
+    }
+    await writeFileData(await dir.getFileHandle(fileName, { create: true }), out.text);
+    ed.file = fileName;
+    ed.saved = ed.hist.now;
+    ed.savedHere = true;
+    if (ed.kind === 'draft') {
+      const d = state.playlists.find((p) => p.id === ed.draftId);
+      if (!out.missing) {
+        state.playlists = state.playlists.filter((p) => p !== d);
+        ed.kind = 'file';
+        ed.draftId = null;
+      } else if (d) d.file = fileName;
+      savePlaylists();
+    }
+    state.plFiles = null;
+    const notes = [];
+    if (out.missing) notes.push(`${out.missing} not in this folder yet (kept in the draft)`);
+    if (out.tooLong) notes.push(`${out.tooLong} left out (path too long for ${state.fw.name})`);
+    if (out.cut) notes.push(`${out.cut} past the ${fmtNum(RECHORD_LISTS.maxEntries)}-song limit left out`);
+    toast(`Saved ${out.written} songs to ${where}${notes.length ? `. ${notes.join('; ')}.` : '.'}`, notes.length ? 6000 : 3200);
+    rerenderKeepScroll();
+  } catch (e) {
+    toast(`Couldn't save: ${e.message}`);
+  }
+}
+
+async function deleteEditorList() {
+  const ed = state.ed;
+  const { name } = ed.hist.now;
+  if (ed.kind === 'draft') {
+    if (!confirm(`Remove the draft “${name}” from this browser? Your music files aren’t touched.${ed.file ? ` The saved copy on the player (${ed.file}) stays.` : ''}`)) return;
+    state.playlists = state.playlists.filter((p) => p.id !== ed.draftId);
+    savePlaylists();
+  } else {
+    const where = plDir() ? `${plDir()}/${ed.file}` : ed.file;
+    if (!confirm(`Delete “${name}” (${where}) from the player? This can’t be undone. Your music files aren’t touched.`)) return;
+    if (!(await needWrite())) return;
+    try {
+      await (await getDir(state.root, plDir())).removeEntry(ed.file);
+    } catch (e) {
+      return toast(`Couldn't delete: ${e.message}`);
+    }
+    state.playlists.forEach((p) => { if (p.file === ed.file) delete p.file; });
+    savePlaylists();
+    toast(`Deleted ${where}.`);
+  }
+  state.ed = null;
+  state.plFiles = null;
+  render();
+}
+
+function leaveEditor() {
+  if (edDirty() && !confirm(`Leave without saving? Your changes to “${edNow().name}” aren’t on the player yet.`)) return;
+  state.ed = null;
+  render();
 }
 
 function renderPlaylists() {
-  const importTools = `
-    <div class="tools">
-      <button class="btn" data-action="paste-playlist">Paste a list</button>
-      <button class="btn primary" data-action="import-playlist">Import Spotify CSV</button>
-      <input type="file" id="pl-file" accept=".csv,.txt,text/csv,text/plain" hidden>
-    </div>`;
-  const pl = state.playlists.find((p) => p.id === state.playlist);
-  if (!pl) {
-    return `
-      <div class="head"><div><h1>Playlists</h1>
-        <div class="sub" style="max-width:720px">Import a playlist, see which songs are already in this folder, and save it as an <span class="mono">.m3u</span> playlist file${state.fw.listsDir ? ` in <span class="mono">${state.fw.listsDir}/</span>, where ${state.fw.name} looks for playlists (up to ${RECHORD_LISTS.maxLists}, favourites included)` : ''}.</div></div>${importTools}</div>
-      <div class="card" style="display:flex;flex-direction:column;gap:10px">
-        <h2>Getting a playlist out of Spotify</h2>
-        <ol class="steps">
-          <li><span class="n">1</span><span>Open <a href="https://exportify.app/" target="_blank" rel="noopener">exportify.app</a> and sign in with Spotify (read-only).</span></li>
-          <li><span class="n">2</span><span>Click <b>Export</b> next to a playlist to download its CSV file.</span></li>
-          <li><span class="n">3</span><span>Click <b>Import Spotify CSV</b> here and pick that file. Or paste lines like <span class="mono">Artist - Title</span>.</span></li>
-        </ol>
-      </div>
-      ${state.playlists.length ? `<div class="grid">${state.playlists.map((p) => {
-        const m = playlistMatches(p);
-        const have = m.filter((x) => x.track).length;
-        const pct = m.length ? Math.round((have / m.length) * 100) : 0;
-        return `<button class="album card" data-playlist="${esc(p.id)}" style="padding:18px;gap:8px">
-          <span class="t" style="font-size:16px">${esc(p.name)}</span>
-          <span class="a">${have} of ${m.length} songs in this folder</span>
-          <div class="progress"><div style="width:${pct}%"></div></div>
-        </button>`;
-      }).join('')}</div>` : ''}`;
-  }
-
-  const matches = playlistMatches(pl);
-  const counts = { found: 0, likely: 0, missing: 0 };
-  matches.forEach((m) => counts[m.status]++);
-  const rows = matches.filter((m) => state.plFilter === 'all' || m.status === state.plFilter);
-  const STATUS = {
-    found: ['Found', 'var(--ok)'],
-    likely: ['Probably', 'var(--accent)'],
-    missing: ['Missing', 'var(--bad)'],
+  if (state.plFiles == null) loadPlayerLists();
+  if (state.ed) return renderEditor();
+  const files = Array.isArray(state.plFiles) ? state.plFiles : null;
+  const gilb = !!state.fw.listsDir;
+  const where = gilb ? `<span class="mono">${state.fw.listsDir}/</span>` : 'beside the music';
+  const draftCount = (d) => {
+    const res = resolveEntries(d.entries, libTracks());
+    return { all: res.length, missing: res.filter((r) => r.status === 'missing').length };
   };
-  const chip = (id, label) => `<button class="chip" data-pl-filter="${id}" aria-pressed="${state.plFilter === id}">${label}</button>`;
+  return `
+    <div class="head"><div><h1>Playlists</h1>
+      <div class="sub" style="max-width:720px">Build playlists from your music and save them to the player (${where}).${gilb && files ? ` <b>${files.length} of ${RECHORD_LISTS.maxLists}</b> lists used, favourites included.` : ''}</div></div>
+      <div class="tools">
+        <button class="btn" data-action="paste-playlist">Paste a list</button>
+        <button class="btn" data-action="import-playlist">Import Spotify CSV</button>
+        <button class="btn primary" data-action="pl-new">+ New playlist</button>
+        <input type="file" id="pl-file" accept=".csv,.txt,text/csv,text/plain" hidden>
+      </div></div>
+    <section style="display:flex;flex-direction:column;gap:14px">
+      <h2>On the player</h2>
+      ${!files ? '<div class="faint">Reading playlists…</div>' : files.length ? `<div class="pl-cards">${files.map((f) => `
+        <button class="card pl-card" data-pl-file="${esc(f.file)}">
+          <span class="t">${esc(f.title)}</span>
+          <span class="a">${fmtNum(f.count)} song${f.count === 1 ? '' : 's'} · <span class="mono">${esc(f.file)}</span></span>
+          ${gilb ? `<div class="progress" title="${f.count} of ${fmtNum(RECHORD_LISTS.maxEntries)} songs"><div style="width:${Math.min(100, (f.count / RECHORD_LISTS.maxEntries) * 100)}%"></div></div>` : ''}
+        </button>`).join('')}</div>` : '<div class="faint">No playlists on the player yet. Click <b>+ New playlist</b> to make one.</div>'}
+    </section>
+    ${state.playlists.length ? `<section style="display:flex;flex-direction:column;gap:14px">
+      <h2>Drafts in this browser</h2>
+      <div class="faint" style="font-size:13px;margin-top:-6px">New and imported lists that aren’t on the player yet, or still have songs missing from this folder.</div>
+      <div class="pl-cards">${state.playlists.map((d) => {
+        const c = draftCount(d);
+        const have = c.all - c.missing;
+        return `<button class="card pl-card" data-playlist="${esc(d.id)}">
+          <span class="t">${esc(d.name)}</span>
+          <span class="a">${have} song${have === 1 ? '' : 's'}${c.missing ? ` · <span style="color:var(--bad)">${c.missing} missing</span>` : ''}${d.file ? ` · saved as <span class="mono">${esc(d.file)}</span>` : ''}</span>
+          ${c.all ? `<div class="progress"><div style="width:${Math.round((have / c.all) * 100)}%"></div></div>` : ''}
+        </button>`;
+      }).join('')}</div></section>` : ''}
+    <details class="card">
+      <summary><b>Getting a playlist out of Spotify</b></summary>
+      <ol class="steps" style="margin-top:14px">
+        <li><span class="n">1</span><span>Open <a href="https://exportify.app/" target="_blank" rel="noopener">exportify.app</a> and sign in with Spotify (read-only).</span></li>
+        <li><span class="n">2</span><span>Click <b>Export</b> next to a playlist to download its CSV file.</span></li>
+        <li><span class="n">3</span><span>Click <b>Import Spotify CSV</b> here and pick that file. Or <b>Paste a list</b> of lines like <span class="mono">Artist - Title</span>. Songs that aren’t in this folder show as missing; download them as a CSV for the Nicotine+ plugin.</span></li>
+      </ol>
+    </details>`;
+}
+
+const PL_LIB_MAX = 300;   // song rows shown at once in the library pane
+
+function renderLibraryPane(inList) {
+  const words = searchWords(state.plQuery);
+  const albums = [];
+  let shown = 0, more = 0;
+  for (const a of state.albums) {
+    const all = a.tracks.filter(playable);
+    if (!all.length) continue;
+    const albumHit = words.length && trackMatches({ name: '', tags: { title: '', artist: a.artist, album: a.title } }, words);
+    const hits = words.length ? (albumHit ? all : all.filter((t) => trackMatches(t, words))) : all;
+    if (!hits.length) continue;
+    const open = words.length ? true : state.plOpen.has(a.key);
+    let rows = '';
+    if (open) {
+      const room = Math.max(0, PL_LIB_MAX - shown);
+      rows = hits.slice(0, room).map((t) => `
+        <div class="pl-lib-row${inList.has(t.path.toLowerCase()) ? ' in' : ''}" draggable="true" data-drag-track="${t.id}" title="Drag into the playlist, or double-click to add">
+          <span class="num mono faint">${t.tags?.track ? String(t.tags.track).padStart(2, '0') : ''}</span>
+          <span class="grow"><span class="ttl">${esc(t.tags?.title || t.name)}</span>${t.tags?.artist && t.tags.artist !== a.artist ? `<span class="faint"> · ${esc(t.tags.artist)}</span>` : ''}</span>
+          ${inList.has(t.path.toLowerCase()) ? '<span class="pl-in" title="Already in this playlist">✓</span>' : ''}
+          <span class="mono faint dur">${formatDuration(t.format?.duration)}</span>
+          <button class="iconbtn" data-pl-add="${t.id}" aria-label="Add ${esc(t.tags?.title || t.name)}" title="Add to the playlist">+</button>
+        </div>`).join('');
+      shown += Math.min(room, hits.length);
+      more += Math.max(0, hits.length - room);
+    }
+    albums.push(`
+      <div class="pl-album" draggable="true" data-drag-album="${esc(a.key)}" title="Drag the whole album into the playlist">
+        <button class="pl-toggle" data-pl-toggle="${esc(a.key)}" aria-expanded="${open}" ${words.length ? 'disabled' : ''}>
+          <span class="chev">${open ? '▾' : '▸'}</span>
+          <span class="grow"><span class="ttl">${esc(a.title)}</span><span class="faint"> · ${esc(a.artist)}</span></span>
+          <span class="faint mono" style="font-size:12px">${hits.length}${hits.length !== all.length ? ` of ${all.length}` : ''}</span>
+        </button>
+        <button class="btn small" data-pl-add-album="${esc(a.key)}" title="Add ${words.length && hits.length !== all.length ? 'these songs' : 'the whole album'} to the playlist">+ ${words.length && hits.length !== all.length ? 'These' : 'Album'}</button>
+      </div>${rows}`);
+    if (shown >= PL_LIB_MAX && words.length) { more += 1; break; }
+  }
+  if (!albums.length) return `<div class="empty">${words.length ? 'No songs match that search.' : 'No music in this folder yet.'}</div>`;
+  return albums.join('') + (more ? '<div class="faint" style="padding:12px;font-size:13px">More songs match. Type more words to narrow the search.</div>' : '');
+}
+
+function renderEditor() {
+  const ed = state.ed;
+  const { name, entries } = ed.hist.now;
+  const gilb = !!state.fw.listsDir;
+  const lim = limitsFor(state.fw);
+  const res = resolveEntries(entries, libTracks());
+  const chk = checkList(res, lim);
+  const inList = new Set(res.filter((r) => r.track).map((r) => r.track.path.toLowerCase()));
+  const fileName = ed.file || playlistFileName(name, state.fw);
+  const fullName = `${sanitizeSegment(name, 'Playlist')}.m3u`;
+  const files = Array.isArray(state.plFiles) ? state.plFiles : null;
+  const onPlayer = !!(ed.file && files?.some((f) => f.file.toLowerCase() === ed.file.toLowerCase()));
+  const listsUsed = files ? files.length + (onPlayer ? 0 : 1) : null;
+  const where = gilb ? `${state.fw.listsDir}/${fileName}` : fileName;
+  const status = ed.kind === 'file'
+    ? (edDirty() ? '<span style="color:var(--accent)">Unsaved changes</span>' : 'Saved')
+    : !ed.file ? 'Draft in this browser · not on the player yet'
+      : ed.savedHere && ed.saved === ed.hist.now ? 'Saved to the player · the missing songs wait in this draft'
+        : 'Draft in this browser · the copy on the player may be older';
+  const counts = { missing: 0, absent: 0, kept: 0, likely: 0 };
+  res.forEach((r) => { if (r.status in counts) counts[r.status]++; });
+  const sel = ed.sel;
+
+  const meter = (n, max, label) => {
+    const pct = Math.min(100, (n / max) * 100);
+    const tone = n > max ? 'var(--bad)' : pct >= 90 ? 'var(--accent)' : 'var(--ok)';
+    return `<div class="pl-meter"><div class="pl-meter-l"><b style="color:${n > max ? 'var(--bad)' : 'inherit'}">${fmtNum(n)}</b> / ${fmtNum(max)} ${label}</div>
+      <div class="progress"><div style="width:${pct}%;background:${tone}"></div></div></div>`;
+  };
+  const warns = [];
+  if (chk.over) warns.push(`<span style="color:var(--bad)">${fmtNum(chk.over)} songs are past ${state.fw.name}’s ${fmtNum(RECHORD_LISTS.maxEntries)}-song limit and won’t be saved.</span>`);
+  if (chk.tooLong.size) warns.push(`<span style="color:var(--bad)">${chk.tooLong.size} song${chk.tooLong.size === 1 ? ' has' : 's have'} a path longer than ${RECHORD_LISTS.maxLineBytes} bytes; the player can’t play ${chk.tooLong.size === 1 ? 'it' : 'them'} from a playlist, so ${chk.tooLong.size === 1 ? 'it’s' : 'they’re'} left out. Shorter folder or file names fix it.</span>`);
+  if (gilb && listsUsed > RECHORD_LISTS.maxLists) warns.push(`<span style="color:var(--bad)">The player already has ${files.length} lists; it shows only ${RECHORD_LISTS.maxLists}, so this one may not show.</span>`);
+  if (gilb && !ed.file && fileName !== fullName) warns.push(`File name shortened to <span class="mono">${esc(fileName)}</span> to fit the player (under 32 bytes). The player still shows the full name.`);
+  if (counts.missing) warns.push(`${counts.missing} song${counts.missing === 1 ? ' isn’t' : 's aren’t'} in this folder (greyed out). ${counts.missing === 1 ? 'It’s' : 'They’re'} left out when saving and kept in the draft.`);
+  if (counts.absent + counts.kept) warns.push(`${counts.absent + counts.kept} song${counts.absent + counts.kept === 1 ? ' isn’t' : 's aren’t'} in this folder (the SD card, or files that were removed). ${counts.absent + counts.kept === 1 ? 'It’s' : 'They’re'} kept in the list as written.`);
+
+  const FLAG = {
+    missing: ['Missing', 'var(--bad)', 'Not in this folder: left out when saving'],
+    absent: ['Not here', 'var(--faint)', 'This file isn’t in this folder: kept as written'],
+    kept: ['Elsewhere','var(--faint)', 'Not in this folder (for example on the SD card): kept as written'],
+    likely: ['Probably', 'var(--accent)', 'The title matches but the artist name differs'],
+  };
+  const rows = res.map((r, i) => {
+    const l = entryLabel(r);
+    const e = r.entry;
+    const long = chk.tooLong.has(e.id);
+    let flag = FLAG[r.status];
+    if (r.status === 'kept' && /^\/SD\//i.test(e.line || '')) flag = ['SD card', 'var(--faint)', 'On the SD card: kept as written'];
+    if (long) flag = ['Path too long', 'var(--bad)', `Over ${RECHORD_LISTS.maxLineBytes} bytes: the player would skip it, so it’s left out`];
+    const album = r.track?.tags?.album;
+    return `<li class="pl-row${sel.has(e.id) ? ' sel' : ''}${r.status === 'missing' || long ? ' dim' : ''}" draggable="true" data-ent="${esc(e.id)}">
+      <span class="grip" aria-hidden="true">⋮⋮</span>
+      <span class="num mono faint">${i + 1}</span>
+      <span class="grow"><span class="ttl">${esc(l.title)}</span><span class="sub2 faint">${esc([l.artist, album].filter(Boolean).join(' · '))}</span></span>
+      ${flag ? `<span class="pl-flag" style="color:${flag[1]}" title="${esc(flag[2])}">${flag[0]}</span>` : ''}
+      <span class="mono faint dur">${formatDuration(l.secs)}</span>
+      <button class="iconbtn" data-pl-remove="${esc(e.id)}" aria-label="Remove ${esc(l.title)}" title="Remove from the playlist">×</button>
+    </li>`;
+  }).join('');
+
+  const selTools = sel.size ? `
+    <span class="faint" style="font-size:13px">${sel.size} selected</span>
+    <button class="btn small" data-action="pl-up" title="Move up (Alt+↑)">↑</button>
+    <button class="btn small" data-action="pl-down" title="Move down (Alt+↓)">↓</button>
+    <button class="btn small danger" data-action="pl-remove-sel" title="Remove (Delete)">Remove</button>` : '';
+
   return `
     <button class="back" data-action="pl-back">← All playlists</button>
     <div class="head">
-      <div><h1>${esc(pl.name)}</h1>
-        <div class="sub">${matches.length} songs · ${counts.found} found${counts.likely ? ` · ${counts.likely} probably` : ''} · ${counts.missing} missing</div></div>
+      <div style="flex:1 1 320px;min-width:0">
+        <label class="sr-only" for="pl-name">Playlist name</label>
+        <input class="input pl-name" id="pl-name" value="${esc(name)}" maxlength="120" autocomplete="off" spellcheck="false">
+        <div class="sub">${status} · <span class="mono">${esc(where)}</span></div>
+      </div>
       <div class="tools">
-        <button class="btn" data-action="pl-missing" ${counts.missing ? '' : 'disabled'} title="Exportify-style CSV, ready for the Nicotine+ Playlist Import plugin">Missing songs (CSV)</button>
-        <button class="btn primary" data-action="pl-save" ${counts.found + counts.likely ? '' : 'disabled'}>${state.fw.listsDir ? `Save .m3u to ${state.fw.listsDir}/` : 'Save .m3u to folder'}</button>
+        <button class="btn small" data-action="pl-undo" ${ed.hist.canUndo ? '' : 'disabled'} title="Undo (Ctrl+Z)">↶ Undo</button>
+        <button class="btn small" data-action="pl-redo" ${ed.hist.canRedo ? '' : 'disabled'} title="Redo (Ctrl+Y)">↷ Redo</button>
+        ${counts.missing ? '<button class="btn small" data-action="pl-missing" title="Exportify-style CSV, ready for the Nicotine+ Playlist Import plugin">Missing songs (CSV)</button>' : ''}
+        <button class="btn small danger" data-action="pl-delete">${ed.kind === 'draft' ? 'Remove draft' : 'Delete'}</button>
+        <button class="btn primary" data-action="pl-save" ${ed.kind === 'file' && !edDirty() ? 'disabled' : ''}>${ed.kind === 'file' && !edDirty() ? '✓ Saved' : 'Save to player'}</button>
       </div>
     </div>
-    <div class="chips">${chip('all', 'All')}${chip('found', `Found (${counts.found})`)}${counts.likely ? chip('likely', `Probably (${counts.likely})`) : ''}${chip('missing', `Missing (${counts.missing})`)}</div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>#</th><th>Song</th><th>Status</th><th>File in this folder</th></tr></thead>
-      <tbody>${rows.map((m) => `<tr>
-        <td class="mono faint">${matches.indexOf(m) + 1}</td>
-        <td>${esc(m.row.title)}<div class="faint" style="font-size:13px">${esc(m.row.artists.join(', '))}${m.row.album ? ' · ' + esc(m.row.album) : ''}</div></td>
-        <td style="white-space:nowrap"><span class="kdot" style="background:${STATUS[m.status][1]}"></span>${STATUS[m.status][0]}</td>
-        <td class="path">${m.track ? esc(m.track.path) : '<span class="faint">–</span>'}</td>
-      </tr>`).join('')}</tbody>
-    </table></div>
-    <div class="tools" style="justify-content:space-between">
-      <span class="faint" style="font-size:13px">Added more music? Click Rescan in the sidebar and this list updates. “Probably” means the title matches but the artist name differs.</span>
-      <button class="btn small danger" data-action="pl-delete">Remove playlist</button>
-    </div>`;
+    ${gilb ? `<div class="pl-limits">
+      ${meter(chk.songs + chk.over, RECHORD_LISTS.maxEntries, 'songs')}
+      ${listsUsed != null ? meter(listsUsed, RECHORD_LISTS.maxLists, `lists on the player${onPlayer ? '' : ' with this one'}`) : ''}
+      <div class="pl-meter"><div class="pl-meter-l faint">${fmtNum(chk.songs)} song${chk.songs === 1 ? '' : 's'}${chk.seconds ? ` · ${formatDuration(chk.seconds)}` : ''}</div></div>
+    </div>` : `<div class="faint" style="font-size:14px">${fmtNum(chk.songs)} song${chk.songs === 1 ? '' : 's'}${chk.seconds ? ` · ${formatDuration(chk.seconds)}` : ''}</div>`}
+    ${warns.length ? `<ul class="pl-warns">${warns.map((w) => `<li>${w}</li>`).join('')}</ul>` : ''}
+    <div class="pl-edit">
+      <section class="pl-pane" aria-label="Your music">
+        <div class="pl-pane-head">
+          <label class="search" style="flex:1"><span aria-hidden="true">⌕</span><span class="sr-only">Search your music</span>
+            <input id="pl-q" type="search" placeholder="Search songs, artists, albums" value="${esc(state.plQuery)}" autocomplete="off" style="width:100%"></label>
+        </div>
+        <div class="pl-scroll" id="pl-lib">${renderLibraryPane(inList)}</div>
+      </section>
+      <section class="pl-pane" aria-label="The playlist">
+        <div class="pl-pane-head"><b>Playlist</b><span class="grow"></span>${selTools}</div>
+        <ol class="pl-scroll pl-list" id="pl-list">${rows || '<li class="pl-empty">Drag songs or albums here, or click <b>+</b> next to a song.</li>'}</ol>
+      </section>
+    </div>
+    <div class="faint" style="font-size:13px">Drag to reorder. Click to select, Shift or Ctrl-click to select several, then drag them together. Delete removes, Alt+↑/↓ moves, Ctrl+Z undoes.</div>`;
 }
 
 function addPlaylist(name, text) {
   let rows;
   try { rows = readPlaylistRows(text); } catch (e) { return toast(e.message); }
   if (!rows.length) return toast('No songs found in that file.');
-  const pl = { id: `${Date.now()}`, name: name || 'Playlist', rows, importedAt: new Date().toISOString() };
-  state.playlists.push(pl);
-  savePlaylists();
-  state.playlist = pl.id;
-  state.plFilter = 'all';
-  render();
-  toast(`Imported ${rows.length} songs.`);
+  newDraft(name || 'Playlist', rows.map((row) => ({ id: newId(), row })));
+  const res = resolveEntries(edNow().entries, libTracks());
+  const found = res.filter((r) => r.track).length;
+  toast(`Imported ${rows.length} songs: ${found} in this folder, ${rows.length - found} missing.`, 5000);
 }
 
 function openPasteDialog() {
@@ -1702,27 +2029,183 @@ function openPasteDialog() {
   };
 }
 
-async function savePlaylistM3u(pl) {
-  if (!(await needWrite())) return;
-  const out = playlistFor(pl.name, playlistMatches(pl), state.fw);
-  const where = out.dir ? `${out.dir}/${out.fileName}` : out.fileName;
-  try {
-    const dir = await getDir(state.root, out.dir, true);
-    let exists = true;
-    try { await dir.getFileHandle(out.fileName); } catch { exists = false; }
-    if (exists && !confirm(`Replace the existing “${where}”?`)) return;
-    if (!exists && out.dir) {
-      const lists = await listPlaylistFiles(state.root, out.dir);
-      if (lists.length >= RECHORD_LISTS.maxLists && !confirm(`${out.dir}/ already has ${lists.length} playlists. ${state.fw.name} lists only ${RECHORD_LISTS.maxLists} (its favourites included), so this one may not show. Save anyway?`)) return;
+// --- the editor's mouse and keyboard ---
+let plDrag = null;       // { kind: 'tracks', tracks } | { kind: 'move', ids }
+let plDrop = null;       // insertion index in the list
+
+function clearDropMarks() {
+  document.querySelectorAll('.drop-before,.drop-after,.drop-end').forEach((el) => el.classList.remove('drop-before', 'drop-after', 'drop-end'));
+}
+
+function setupPlaylistEditor() {
+  if (state.view !== 'playlists' || !state.ed) return;
+  const q = document.getElementById('pl-q');
+  q?.addEventListener('input', () => {
+    state.plQuery = q.value;
+    const lib = document.getElementById('pl-lib');
+    const inList = new Set(resolveEntries(edNow().entries, libTracks()).filter((r) => r.track).map((r) => r.track.path.toLowerCase()));
+    lib.innerHTML = renderLibraryPane(inList);
+    lib.scrollTop = 0;
+  });
+  const nm = document.getElementById('pl-name');
+  nm?.addEventListener('change', () => {
+    const v = nm.value.trim() || 'Playlist';
+    if (v !== edNow().name) edit({ ...edNow(), name: v }, { keepSel: true });
+  });
+  nm?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); nm.blur(); } });
+}
+
+app.addEventListener('dragstart', (e) => {
+  if (!state.ed) return;
+  const tr = e.target.closest?.('[data-drag-track]');
+  const al = e.target.closest?.('[data-drag-album]');
+  const row = e.target.closest?.('.pl-row[data-ent]');
+  if (tr) plDrag = { kind: 'tracks', tracks: [trackById(tr.dataset.dragTrack)].filter(Boolean) };
+  else if (al) plDrag = { kind: 'tracks', tracks: albumTracks(al.dataset.dragAlbum) };
+  else if (row) {
+    const id = row.dataset.ent;
+    if (!state.ed.sel.has(id)) {
+      state.ed.sel = new Set([id]);
+      state.ed.anchor = id;
+      document.querySelectorAll('.pl-row').forEach((r) => r.classList.toggle('sel', r.dataset.ent === id));
     }
-    await writeFileData(await dir.getFileHandle(out.fileName, { create: true }), out.text);
-    const notes = [];
-    if (out.tooLong) notes.push(`${out.tooLong} left out (path too long for ${state.fw.name})`);
-    if (out.cut) notes.push(`${out.cut} past ${state.fw.name}'s ${RECHORD_LISTS.maxEntries}-song limit left out`);
-    toast(`Saved ${out.written} songs to ${where}${notes.length ? `. ${notes.join('; ')}.` : '.'}`, notes.length ? 6000 : 3200);
-  } catch (e) {
-    toast(`Couldn't save: ${e.message}`);
+    const order = edNow().entries.map((x) => x.id).filter((x) => state.ed.sel.has(x));
+    plDrag = { kind: 'move', ids: order };
+  } else return;
+  e.dataTransfer.effectAllowed = plDrag.kind === 'move' ? 'move' : 'copy';
+  e.dataTransfer.setData('text/plain', plDrag.kind === 'move' ? `${plDrag.ids.length} songs` : `${plDrag.tracks.length} songs`);
+});
+
+app.addEventListener('dragover', (e) => {
+  if (!plDrag) return;
+  const list = e.target.closest?.('#pl-list');
+  if (!list) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = plDrag.kind === 'move' ? 'move' : 'copy';
+  clearDropMarks();
+  const row = e.target.closest('.pl-row[data-ent]');
+  const n = edNow().entries.length;
+  if (row) {
+    const r = row.getBoundingClientRect();
+    const after = e.clientY > r.top + r.height / 2;
+    const i = edNow().entries.findIndex((x) => x.id === row.dataset.ent);
+    plDrop = after ? i + 1 : i;
+    row.classList.add(after ? 'drop-after' : 'drop-before');
+  } else {
+    plDrop = n;
+    list.classList.add('drop-end');
   }
+  // scroll the list while dragging near its edges
+  const lr = list.getBoundingClientRect();
+  if (e.clientY < lr.top + 40) list.scrollTop -= 12;
+  else if (e.clientY > lr.bottom - 40) list.scrollTop += 12;
+});
+
+app.addEventListener('drop', (e) => {
+  if (!plDrag || !e.target.closest?.('#pl-list')) return;
+  e.preventDefault();
+  const drag = plDrag, at = plDrop ?? edNow().entries.length;
+  plDrag = null;
+  clearDropMarks();
+  if (drag.kind === 'tracks') { if (drag.tracks.length) addTracks(drag.tracks, at); }
+  else {
+    const next = moveIds(edNow().entries, drag.ids, at);
+    if (next.some((x, i) => x !== edNow().entries[i])) edit({ ...edNow(), entries: next }, { keepSel: true });
+  }
+});
+
+app.addEventListener('dragend', () => { plDrag = null; plDrop = null; clearDropMarks(); });
+
+// selecting rows: click, Ctrl-click, Shift-click (buttons in a row do their own thing)
+app.addEventListener('click', (e) => {
+  if (!state.ed || e.target.closest('button')) return;
+  const row = e.target.closest('.pl-row[data-ent]');
+  if (!row) return;
+  const ed = state.ed;
+  const id = row.dataset.ent;
+  const order = edNow().entries.map((x) => x.id);
+  if (e.shiftKey && ed.anchor && order.includes(ed.anchor)) {
+    const [a, b] = [order.indexOf(ed.anchor), order.indexOf(id)].sort((x, y) => x - y);
+    ed.sel = new Set(order.slice(a, b + 1));
+  } else if (e.ctrlKey || e.metaKey) {
+    if (ed.sel.has(id)) ed.sel.delete(id); else ed.sel.add(id);
+    ed.anchor = id;
+  } else {
+    ed.sel = ed.sel.size === 1 && ed.sel.has(id) ? new Set() : new Set([id]);
+    ed.anchor = id;
+  }
+  rerenderKeepScroll();
+});
+
+app.addEventListener('dblclick', (e) => {
+  if (!state.ed || e.target.closest('button')) return;
+  const tr = e.target.closest('[data-drag-track]');
+  if (tr) addTracks([trackById(tr.dataset.dragTrack)].filter(Boolean));
+});
+
+document.addEventListener('keydown', (e) => {
+  if (state.view !== 'playlists' || !state.ed || dialog.open) return;
+  if (e.target.closest?.('input, textarea, select')) return;
+  const ctrl = e.ctrlKey || e.metaKey;
+  const k = e.key.toLowerCase();
+  if (ctrl && k === 'z') { e.preventDefault(); return undoEdit(e.shiftKey); }
+  if (ctrl && k === 'y') { e.preventDefault(); return undoEdit(true); }
+  if (ctrl && k === 'a') { e.preventDefault(); state.ed.sel = new Set(edNow().entries.map((x) => x.id)); return rerenderKeepScroll(); }
+  if (!state.ed.sel.size) return;
+  if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); return removeSelected(); }
+  if (e.key === 'Escape') { state.ed.sel = new Set(); return rerenderKeepScroll(); }
+  if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault();
+    edit({ ...edNow(), entries: nudgeIds(edNow().entries, [...state.ed.sel], e.key === 'ArrowUp' ? -1 : 1) }, { keepSel: true });
+  }
+});
+
+window.addEventListener('beforeunload', (e) => { if (edDirty()) { e.preventDefault(); e.returnValue = ''; } });
+
+/** The editor's buttons; true when the click was one of them. */
+function playlistClick(d) {
+  if (d.action === 'import-playlist') { document.getElementById('pl-file')?.click(); return true; }
+  if (d.action === 'paste-playlist') { openPasteDialog(); return true; }
+  if (d.action === 'pl-new') {
+    newDraft('New playlist', []);
+    const nm = document.getElementById('pl-name');
+    nm?.focus(); nm?.select();
+    return true;
+  }
+  if (d.plFile) { openPlayerList(d.plFile); return true; }
+  if (d.playlist) { openDraft(d.playlist); return true; }
+  if (!state.ed) return false;
+  if (d.action === 'pl-back') { leaveEditor(); return true; }
+  if (d.action === 'pl-save') { saveEditor(); return true; }
+  if (d.action === 'pl-delete') { deleteEditorList(); return true; }
+  if (d.action === 'pl-undo') { undoEdit(); return true; }
+  if (d.action === 'pl-redo') { undoEdit(true); return true; }
+  if (d.action === 'pl-remove-sel') { removeSelected(); return true; }
+  if (d.action === 'pl-up' || d.action === 'pl-down') {
+    edit({ ...edNow(), entries: nudgeIds(edNow().entries, [...state.ed.sel], d.action === 'pl-up' ? -1 : 1) }, { keepSel: true });
+    return true;
+  }
+  if (d.action === 'pl-missing') {
+    const miss = resolveEntries(edNow().entries, libTracks()).filter((r) => r.status === 'missing').map((r) => ({ status: 'missing', row: r.entry.row }));
+    downloadText(`${sanitizeSegment(edNow().name, 'playlist')} - missing.csv`, missingCsv(miss), 'text/csv');
+    return true;
+  }
+  if (d.plRemove) { removeSelected([d.plRemove]); return true; }
+  if (d.plAdd) { const t = trackById(d.plAdd); if (t) addTracks([t]); return true; }
+  if (d.plAddAlbum) {
+    const words = searchWords(state.plQuery);
+    const a = state.albums.find((x) => x.key === d.plAddAlbum);
+    const all = albumTracks(d.plAddAlbum);
+    const albumHit = a && words.length && trackMatches({ name: '', tags: { title: '', artist: a.artist, album: a.title } }, words);
+    addTracks(words.length && !albumHit ? all.filter((t) => trackMatches(t, words)) : all);
+    return true;
+  }
+  if (d.plToggle) {
+    if (state.plOpen.has(d.plToggle)) state.plOpen.delete(d.plToggle); else state.plOpen.add(d.plToggle);
+    rerenderKeepScroll();
+    return true;
+  }
+  return false;
 }
 
 function downloadText(name, text, type = 'text/plain') {
@@ -3115,6 +3598,7 @@ function setupThemes() {
 function afterRender() {
   setupThemes();
   setupSplash();
+  setupPlaylistEditor();
   const q = document.getElementById('q');
   if (q) {
     q.addEventListener('input', () => {
@@ -3237,21 +3721,7 @@ app.addEventListener('click', async (e) => {
     if (!confirm(`Remake the cover for every album folder (${albumDirs().length})?`)) return;
     return runCovers(true);
   }
-  if (d.action === 'import-playlist') return document.getElementById('pl-file')?.click();
-  if (d.action === 'paste-playlist') return openPasteDialog();
-  if (d.playlist) { state.playlist = d.playlist; state.plFilter = 'all'; render(); return window.scrollTo(0, 0); }
-  if (d.plFilter) { state.plFilter = d.plFilter; return render(); }
-  if (d.action === 'pl-back') { state.playlist = null; return render(); }
-  const pl = state.playlists.find((p) => p.id === state.playlist);
-  if (d.action === 'pl-save' && pl) return savePlaylistM3u(pl);
-  if (d.action === 'pl-missing' && pl) return downloadText(`${sanitizeSegment(pl.name, 'playlist')}.csv`, missingCsv(playlistMatches(pl)), 'text/csv');
-  if (d.action === 'pl-delete' && pl) {
-    if (!confirm(`Remove “${pl.name}” from this list? Your music files aren’t touched.`)) return;
-    state.playlists = state.playlists.filter((p) => p !== pl);
-    savePlaylists();
-    state.playlist = null;
-    return render();
-  }
+  if (playlistClick(d)) return;
 });
 
 app.addEventListener('change', async (e) => {
@@ -3322,6 +3792,19 @@ async function applyOrganize(btn) {
         }
       }
     }
+    // Drafts in this browser and the list open in the editor follow too.
+    state.playlists.forEach((p) => { p.entries = followMoves(p.entries, moves); });
+    savePlaylists();
+    if (state.ed) {
+      const was = state.ed.hist.now;
+      const next = { ...was, entries: followMoves(was.entries, moves) };
+      if (next.entries !== was.entries) {
+        const clean = state.ed.saved === was;
+        state.ed.hist = new History(next);
+        state.ed.saved = clean ? next : null;
+      }
+    }
+    state.plFiles = null;
   }
   render();
   const coverNote = cres.followed || made ? `, ${cres.followed + made} cover${cres.followed + made === 1 ? '' : 's'} kept or made` : '';
