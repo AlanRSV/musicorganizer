@@ -26,6 +26,8 @@ import { TOKENS, BUILTINS, THEME_DIR, derive, nameProblem, cleanName, fileNameOf
   readability, shown, RETRO_DIR, RETRO_KEYS, RETRO_BUILTINS, RETRO_FILES_MAX, retroDerive, retroNameProblem,
   retroFileText, parseRetroFile, retroReadability, pictureColours, themesFromPicture } from './themes.js';
 import { SCREENS, RETRO_SCREENS, PREVIEW_W, PREVIEW_H, drawPreview } from './themepreview.js';
+import { LAYOUT_DIR, LAYOUT_MAX, LAYOUT_FILES, BAND_Y, KINDS as LAYOUT_KINDS, FIELDS, FONTS, ROLES, BUILTIN_LAYOUTS, parseLayout,
+  layoutFileText, boxOf, newElement, drawLayout, hitTest } from './layouts.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('tag-dialog');
@@ -2170,10 +2172,329 @@ function themeLookChips() {
   const t = themeEd;
   return `<div class="chips" style="margin-top:8px" role="group" aria-label="Which look">
     <button type="button" class="chip" data-th-look="modern" aria-pressed="${t.look === 'modern'}">Modern</button>
-    <button type="button" class="chip" data-th-look="retro" aria-pressed="${t.look === 'retro'}">Retro</button></div>`;
+    <button type="button" class="chip" data-th-look="retro" aria-pressed="${t.look === 'retro'}">Retro</button>
+    <button type="button" class="chip" data-th-look="layout" aria-pressed="${t.look === 'layout'}">Layouts</button></div>`;
+}
+
+// ----- GILB layouts (src/layouts.js, firmware docs/LAYOUTS.md): Now Playing, moved, resized, added to -----
+const layEd = {
+  name: 'My layout',
+  from: 'b:Modern',
+  els: parseLayout(BUILTIN_LAYOUTS.Modern),
+  sel: -1,
+  colors: 'm:Classic',            // the preview's colours: a Modern theme or a Retro one
+  onPlayer: [],
+  scannedFor: null,
+  status: '',
+};
+
+function layColors() {
+  const [k, n] = [layEd.colors.slice(0, 1), layEd.colors.slice(2)];
+  const c = k === 'r' ? retroDerive(RETRO_BUILTINS.find((b) => b.name === n) || RETRO_BUILTINS[0])
+    : (BUILTINS.find((b) => b.name === n) || BUILTINS[0]).colors;
+  return Object.fromEntries(Object.entries(c).map(([key, v]) => [key, shown(v)]));
+}
+
+function renderLayouts() {
+  const L = layEd;
+  const canSave = !!state.root && state.fw.id === 'rechord';
+  const e = L.els[L.sel];
+  const opt = (list, v) => list.map(([val, label]) => `<option value="${esc(val)}" ${String(v ?? '') === val ? 'selected' : ''}>${esc(label)}</option>`).join('');
+  const roles = (v, dflt) => `<option value="" ${!v ? 'selected' : ''}>(${esc(dflt)})</option>` + ROLES.map((r) => `<option ${v === r ? 'selected' : ''}>${r}</option>`).join('');
+  const num = (k, label) => `<label style="display:flex;flex-direction:column;gap:2px;font-size:12px">${label}
+      <input class="input" type="number" data-ly-num="${k}" value="${e[k] ?? 0}" style="width:70px"></label>`;
+  const sel = (k, label, html) => `<label style="display:flex;flex-direction:column;gap:2px;font-size:12px">${label}
+      <select class="input" data-ly-opt="${k}">${html}</select></label>`;
+  const chk = (k, label, on = '1') => `<label style="display:flex;gap:6px;align-items:center;font-size:13px">
+      <input type="checkbox" data-ly-chk="${k}" data-on="${on}" ${e[k] === on ? 'checked' : ''}> ${label}</label>`;
+  let props = '<div class="faint" style="font-size:13px">Click something on the screen to change it, drag it to move it, drag its pink corner to resize it (arrow keys nudge it). Or add something:</div>';
+  if (e) {
+    const place = e.kind === 'badge' ? num('x', 'X (−1: after the badge before)') + num('y', 'Y')
+      : num('x', 'X') + num('y', e.kind === 'text' ? 'Y (baseline)' : 'Y') + num('w', e.kind === 'cover' ? 'Size' : 'Width') +
+        (e.kind === 'text' || e.kind === 'cover' ? '' : num('h', 'Height'));
+    let own = '';
+    if (e.kind === 'text') {
+      const words = e.text !== undefined && e.text !== '';
+      own = sel('field', 'Shows', opt(FIELDS, words ? '' : e.field)) +
+        (words || e.field === '' ? `<label style="display:flex;flex-direction:column;gap:2px;font-size:12px">Words
+          <input class="input" data-ly-words value="${esc(e.text ?? '')}" maxlength="40"></label>` : '') +
+        sel('font', 'Font', opt(FONTS, e.font || 'b13')) +
+        sel('align', 'Align', opt([['l', 'Left'], ['c', 'Centre'], ['r', 'Right']], e.align || 'l')) +
+        sel('color', 'Colour', roles(e.color, 'text')) +
+        chk('wrap', 'Two lines when long', '2') + chk('flow', 'Moves down when a two-line text above wraps') +
+        (e.wrap === '2' ? num('up', 'First line up by') + num('grow', 'Later ones down by') : '') +
+        (e.font === 'px' ? chk('alt', 'Large font when the pixel font lacks a letter', 't17') : '');
+    } else if (e.kind === 'cover') {
+      own = chk('tint', 'In the theme’s two colours (Retro)') + chk('pause', 'Paused mark on its corner') +
+        sel('noart', 'No picture', opt([['hue', 'The album’s colour'], ['solid', 'A block of its colour']], e.noart || 'hue')) +
+        sel('color', 'Its colour (no picture)', roles(e.color, 'text'));
+    } else if (e.kind === 'box' || e.kind === 'frame') {
+      own = sel('color', 'Colour', roles(e.color, 'text'));
+    } else if (e.kind === 'bar') {
+      own = sel('barkind', 'Shows', opt([['progress', 'Progress'], ['volume', 'Volume']], e.barkind || 'progress')) +
+        sel('style', 'Style', opt([['line', 'Track and fill'], ['outline', 'Outlined']], e.style || 'line')) +
+        sel('color', 'Fill', roles(e.color, 'bar_fill')) + sel('track', e.style === 'outline' ? 'Outline' : 'Track', roles(e.track, e.style === 'outline' ? 'text' : 'bar_track'));
+    } else if (e.kind === 'badge') {
+      own = sel('field', 'Shows', opt([['codec', 'Format (FLAC)'], ['format', 'Bits/rate (24/96)']], e.field || 'codec')) +
+        sel('style', 'Style', opt([['fill', 'Filled'], ['outline', 'Outlined']], e.style || 'fill')) +
+        chk('hires', 'Hi-res colour for hi-res tracks') + sel('color', 'Colour', roles(e.color, 'badge_bg'));
+    }
+    props = `<div style="display:flex;justify-content:space-between;align-items:center"><b style="text-transform:capitalize">${esc(e.kind)}</b>
+        <span style="display:flex;gap:6px">
+          <button type="button" class="btn small" data-ly-act="back" title="Draw it under the others">Back</button>
+          <button type="button" class="btn small" data-ly-act="front" title="Draw it over the others">Front</button>
+          <button type="button" class="btn small danger" data-ly-act="del">Remove</button></span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${place}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;flex-direction:column">${own}</div>`;
+  }
+  return `
+    <div class="head"><div><h1>Themes</h1>
+      <div class="sub">Layouts move, resize and add to what GILB’s Now Playing shows; the theme still gives the colours.
+        Saved as <span class="mono">${LAYOUT_DIR}/&lt;name&gt;.txt</span> on the player. More screens come later.</div>${themeLookChips()}</div></div>
+    <div class="card" id="ly-ed" style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start">
+      <div style="display:flex;flex-direction:column;gap:8px;flex:1 1 420px;min-width:0">
+        <canvas id="ly-cv" tabindex="0" width="${320 * 3}" height="${170 * 3}"
+          style="width:${320 * 2}px;max-width:100%;border-radius:8px;background:#000;touch-action:none;cursor:crosshair;outline:none" aria-label="Now Playing in this layout"></canvas>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <span class="faint" style="font-size:13px">Add:</span>
+          ${LAYOUT_KINDS.map((k) => `<button type="button" class="btn small" data-ly-add="${k}" style="text-transform:capitalize">${k === 'bar' ? 'Progress bar' : k}</button>`).join('')}
+          <span class="faint" style="font-size:12px;margin-left:auto">${L.els.length} of ${LAYOUT_MAX}</span>
+        </div>
+        <div class="faint" style="font-size:12px">From y ${BAND_Y} down is the band: a VOL press or a held skip shows the volume or seek bar there
+          for a moment, over what starts there (a panel reaching into it stays, under the bar).</div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;flex:1 1 280px;min-width:260px">
+        <label style="display:flex;flex-direction:column;gap:4px"><b>Name</b>
+          <input class="input" id="ly-name" maxlength="40" value="${esc(L.name)}" autocomplete="off"></label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <label style="display:flex;flex-direction:column;gap:4px;flex:1"><b>Start from</b>
+            <select class="input" id="ly-from">
+              <optgroup label="Built-in">${Object.keys(BUILTIN_LAYOUTS).map((n) => `<option value="b:${n}" ${L.from === 'b:' + n ? 'selected' : ''}>${n}</option>`).join('')}</optgroup>
+              ${L.onPlayer.length ? `<optgroup label="On the player">${L.onPlayer.map((p) => `<option value="p:${esc(p.name)}" ${L.from === 'p:' + p.name ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>` : ''}
+            </select></label>
+          <label style="display:flex;flex-direction:column;gap:4px;flex:1"><b>Preview colours</b>
+            <select class="input" id="ly-colors">
+              <optgroup label="Modern">${BUILTINS.map((b) => `<option value="m:${b.name}" ${L.colors === 'm:' + b.name ? 'selected' : ''}>${b.name}</option>`).join('')}</optgroup>
+              <optgroup label="Retro">${RETRO_BUILTINS.map((b) => `<option value="r:${b.name}" ${L.colors === 'r:' + b.name ? 'selected' : ''}>${b.name}</option>`).join('')}</optgroup>
+            </select></label>
+        </div>
+        <div class="card" style="display:flex;flex-direction:column;gap:8px;padding:10px;margin:0">${props}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${canSave ? `<button type="button" class="btn primary" id="ly-save">Save to player</button>` : ''}
+          <button type="button" class="btn ${canSave ? '' : 'primary'}" id="ly-download">Download the file</button>
+          ${canSave && L.from.startsWith('p:') && L.onPlayer.some((p) => 'p:' + p.name === L.from) ? `<button type="button" class="btn danger" id="ly-delete">Delete it from the player</button>` : ''}
+        </div>
+        <div class="faint" id="ly-status" style="font-size:13px;min-height:1em">${esc(L.status)}</div>
+      </div>
+    </div>
+    <div class="card" style="font-size:14px">
+      <b>Using it on the player</b> (GILB)
+      <ol style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:4px">
+        <li>${canSave ? '<b>Save to player</b>, then eject the player.' : `Download the file and copy it to <span class="mono">${LAYOUT_DIR}</span> on the player, then eject.`}</li>
+        <li>On the player: <b>Settings › Display › Layout</b> and pick it. Modern and Retro each keep their own; the Look’s theme gives the colours.</li>
+        <li>Changed a layout you use? Save it again, then <b>Settings › Display › Refresh themes</b>.</li>
+      </ol>
+      <div class="faint" style="font-size:13px;margin-top:6px">The player lists up to ${LAYOUT_FILES} layout files. A close sketch: the player draws in its own fonts.</div>
+    </div>`;
+}
+
+function setupLayouts() {
+  const cv = document.getElementById('ly-cv');
+  if (!cv) return;
+  const L = layEd;
+  const $ = (id) => document.getElementById(id);
+  const canSave = !!state.root && state.fw.id === 'rechord';
+  const draw = () => drawLayout(cv, L.els, layColors(), L.sel);
+  const status = (s) => { L.status = s; $('ly-status').textContent = s; };
+  draw();
+
+  if (canSave && L.scannedFor !== state.root) {     // the player's layout files, once per player
+    L.scannedFor = state.root;
+    (async () => {
+      const found = [];
+      try {
+        const d = await getDir(state.root, LAYOUT_DIR);
+        for await (const [file, h] of d.entries()) {
+          if (h.kind === 'file' && /\.txt$/i.test(file) && !file.startsWith('.')) found.push({ name: file.slice(0, -4), file });
+        }
+      } catch { /* no folder yet */ }
+      found.sort((a, b) => a.name.localeCompare(b.name));
+      L.onPlayer = found;
+      if (found.length && document.getElementById('ly-ed')) render();
+    })();
+  }
+
+  // the screen: select, drag to move, the corner to resize, arrows to nudge
+  const at = (ev) => {
+    const r = cv.getBoundingClientRect();
+    return [(ev.clientX - r.left) * 320 / r.width, (ev.clientY - r.top) * 170 / r.height];
+  };
+  let drag = null;
+  cv.addEventListener('pointerdown', (ev) => {
+    const [x, y] = at(ev);
+    const h = hitTest(L.els, x, y);
+    const was = L.sel;
+    L.sel = h.i;
+    if (h.i >= 0) {
+      const e = L.els[h.i];
+      drag = { x, y, ex: e.x, ey: e.y, ew: e.w, eh: e.h, handle: h.handle };
+      cv.setPointerCapture(ev.pointerId);
+    }
+    cv.focus();
+    if (was !== L.sel) render(); else draw();
+  });
+  cv.addEventListener('pointermove', (ev) => {
+    if (!drag || L.sel < 0) return;
+    const [x, y] = at(ev), e = L.els[L.sel], dx = Math.round(x - drag.x), dy = Math.round(y - drag.y);
+    if (drag.handle) {
+      e.w = Math.max(4, drag.ew + dx);
+      if (e.kind === 'cover') e.h = e.w;
+      else if (e.kind !== 'text') e.h = Math.max(1, drag.eh + dy);
+    } else {
+      e.x = Math.max(e.kind === 'badge' && drag.ex < 0 ? -1 : 0, Math.min(319, drag.ex + dx));
+      e.y = Math.max(0, Math.min(169, drag.ey + dy));
+    }
+    draw();
+  });
+  cv.addEventListener('pointerup', () => { if (drag) { drag = null; render(); } });
+  cv.addEventListener('keydown', (ev) => {
+    const e = L.els[L.sel];
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[ev.key];
+    if (!e) return;
+    if (d) {
+      ev.preventDefault();
+      const k = ev.shiftKey ? 5 : 1;
+      e.x += d[0] * k;
+      e.y += d[1] * k;
+      draw();
+    } else if (ev.key === 'Delete' || ev.key === 'Backspace') {
+      ev.preventDefault();
+      L.els.splice(L.sel, 1);
+      L.sel = -1;
+      render();
+    }
+  });
+  cv.addEventListener('blur', () => { if (L.sel >= 0) render(); });   // (the nudged numbers into the panel)
+
+  for (const b of document.querySelectorAll('[data-ly-add]')) {
+    b.addEventListener('click', () => {
+      if (L.els.length >= LAYOUT_MAX) return status(`The player draws up to ${LAYOUT_MAX} elements.`);
+      L.els.push(newElement(b.dataset.lyAdd));
+      L.sel = L.els.length - 1;
+      render();
+    });
+  }
+  for (const b of document.querySelectorAll('[data-ly-act]')) {
+    b.addEventListener('click', () => {
+      const i = L.sel, a = b.dataset.lyAct;
+      if (i < 0) return;
+      if (a === 'del') { L.els.splice(i, 1); L.sel = -1; }
+      else if (a === 'front' && i < L.els.length - 1) { L.els.push(L.els.splice(i, 1)[0]); L.sel = L.els.length - 1; }
+      else if (a === 'back' && i > 0) { L.els.unshift(L.els.splice(i, 1)[0]); L.sel = 0; }
+      render();
+    });
+  }
+  const e = L.els[L.sel];
+  for (const inp of document.querySelectorAll('[data-ly-num]')) {
+    inp.addEventListener('input', () => {
+      const v = parseInt(inp.value, 10);
+      if (!Number.isNaN(v)) { e[inp.dataset.lyNum] = v; if (e.kind === 'cover' && inp.dataset.lyNum === 'w') e.h = v; draw(); }
+    });
+  }
+  for (const s of document.querySelectorAll('[data-ly-opt]')) {
+    s.addEventListener('change', () => {
+      const k = s.dataset.lyOpt;
+      if (k === 'field' && e.kind === 'text') {
+        if (s.value === '') { e.text = e.text || 'My words'; delete e.field; }
+        else { e.field = s.value; delete e.text; }
+      } else if (s.value === '') delete e[k];
+      else e[k] = s.value;
+      render();
+    });
+  }
+  for (const c of document.querySelectorAll('[data-ly-chk]')) {
+    c.addEventListener('change', () => {
+      const k = c.dataset.lyChk;
+      if (c.checked) e[k] = c.dataset.on;
+      else delete e[k];
+      if (k === 'wrap' && c.checked && e.up === undefined) { e.up = 6; e.grow = 12; }
+      render();
+    });
+  }
+  document.querySelector('[data-ly-words]')?.addEventListener('input', (ev) => { e.text = ev.target.value; draw(); });
+
+  $('ly-name').addEventListener('input', (ev) => { L.name = ev.target.value; });
+  $('ly-colors').addEventListener('change', (ev) => { L.colors = ev.target.value; draw(); });
+  $('ly-from').addEventListener('change', async (ev) => {
+    const v = ev.target.value, name = v.slice(2);
+    if (v.startsWith('b:')) {
+      L.els = parseLayout(BUILTIN_LAYOUTS[name]);
+      if (name === 'Retro' && L.colors.startsWith('m:')) L.colors = 'r:LCD';
+      if (name === 'Modern' && L.colors.startsWith('r:')) L.colors = 'm:Classic';
+    } else {
+      const p = L.onPlayer.find((x) => x.name === name);
+      try {
+        const f = await (await (await getDir(state.root, LAYOUT_DIR)).getFileHandle(p.file)).getFile();
+        L.els = parseLayout(await f.text());
+        L.name = name;
+      } catch (err) {
+        return status(`Couldn’t read ${p.file}: ${err.message}`);
+      }
+    }
+    L.from = v;
+    L.sel = -1;
+    L.status = '';
+    render();
+  });
+  const problem = () => (!cleanName(L.name) ? 'Give it a name (letters, digits, spaces, - and _).' : '');
+  $('ly-download').addEventListener('click', () => {
+    if (problem()) return status(problem());
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([layoutFileText(cleanName(L.name), L.els)], { type: 'text/plain' }));
+    a.download = fileNameOf(L.name);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    status(`Downloaded ${fileNameOf(L.name)}. Copy it to ${LAYOUT_DIR} on the player.`);
+  });
+  $('ly-save')?.addEventListener('click', async () => {
+    if (problem()) return status(problem());
+    const name = cleanName(L.name);
+    const existing = L.onPlayer.find((p) => p.name.toLowerCase() === name.toLowerCase());
+    if (!existing && L.onPlayer.length >= LAYOUT_FILES &&
+        !confirm(`The player lists ${LAYOUT_FILES} layout files and already has ${L.onPlayer.length}: this one may not show. Save anyway?`)) return;
+    if (existing && L.from !== 'p:' + existing.name && !confirm(`“${existing.name}” is already on the player. Replace it?`)) return;
+    if (!(await needWrite())) return;
+    try {
+      const d = await getDir(state.root, LAYOUT_DIR, true);
+      if (existing && existing.file !== fileNameOf(name)) await d.removeEntry(existing.file);
+      await writeFileData(await d.getFileHandle(fileNameOf(name), { create: true }), layoutFileText(name, L.els));
+    } catch (err) {
+      return status(`Couldn’t save it: ${err.message}`);
+    }
+    L.from = 'p:' + name;
+    L.name = name;
+    L.scannedFor = null;
+    L.status = `Saved as ${LAYOUT_DIR}/${fileNameOf(name)}. On the player: eject, then Settings › Display › Layout.`;
+    render();
+  });
+  $('ly-delete')?.addEventListener('click', async () => {
+    const p = L.onPlayer.find((x) => 'p:' + x.name === L.from);
+    if (!p || !confirm(`Delete ${LAYOUT_DIR}/${p.file} from the player? A Look using it goes back to Built-in.`)) return;
+    if (!(await needWrite())) return;
+    try {
+      await (await getDir(state.root, LAYOUT_DIR)).removeEntry(p.file);
+    } catch (err) {
+      return status(`Couldn’t delete it: ${err.message}`);
+    }
+    L.onPlayer = L.onPlayer.filter((x) => x !== p);
+    L.from = 'b:Modern';
+    L.status = `Deleted ${p.file}.`;
+    render();
+  });
 }
 
 function renderThemes() {
+  if (themeEd.look === 'layout') return renderLayouts();
   if (themeEd.look === 'retro') return renderRetroThemes();
   const t = themeEd;
   const canSave = !!state.root && state.fw.id === 'rechord';
@@ -2422,6 +2743,7 @@ function setupThemes() {
       render();
     });
   }
+  if (themeEd.look === 'layout') return setupLayouts();
   if (themeEd.look === 'retro') return setupRetroThemes();
   const ed = document.getElementById('th-ed');
   if (!ed) return;
