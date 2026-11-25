@@ -52,3 +52,63 @@ test('the editor: new elements, their boxes, picking one', () => {
   assert.deepEqual(hitTest(els, 60, 80), { i: 1, handle: true }, 'its corner');
   assert.deepEqual(hitTest(els, 200, 100), { i: 0, handle: false });
 });
+
+test('[list] and [header]: read, written and read back the same', async () => {
+  const { parseSections } = await import('../src/layouts.js');
+  for (const name of Object.keys(BUILTIN_LAYOUTS)) {
+    const s = parseSections(BUILTIN_LAYOUTS[name]);
+    assert.equal(s.list.row, 21, name);
+    assert.equal(s.list.els.length, 6, name);
+    assert.equal(s.header.length, 8, name);
+    assert.equal(s.header[0].part, 'battery');
+    assert.equal(s.header.at(-1).kind, 'title');
+    assert.deepEqual(parseSections(layoutFileText('Copy', s)), s, name);
+  }
+  const r = parseSections(BUILTIN_LAYOUTS.Retro);
+  assert.deepEqual(r.list.els[1], { kind: 'mark', x: 6, y: 5, w: 0, h: 0, numx: '0', numw: '24', numy: '16', numfont: 'px', icons: '0', color: 'text', on: 'text' });
+  assert.equal(r.header.at(-1).np, 'volume');
+  assert.equal(r.header[1].alt, 's8');
+});
+
+test('a file with [np] alone: the rest is the Look’s own', async () => {
+  const { parseSections, fullLayout } = await import('../src/layouts.js');
+  const s = parseSections('[np]\nbox 0 20 10 10\n');
+  assert.equal(s.list, null);
+  assert.equal(s.header, null);
+  assert.doesNotMatch(layoutFileText('X', [{ kind: 'box', x: 0, y: 20, w: 10, h: 10 }]), /\[list\]|\[header\]/);
+  const f = fullLayout('[np]\nbox 0 20 10 10\n', 'Retro');
+  assert.equal(f.np.length, 1);
+  assert.equal(f.list.els[0].w, 312, 'Retro’s rows');
+});
+
+test('[list] and [header]: kinds of the other sections are skipped, row heights kept in range', async () => {
+  const { parseSections } = await import('../src/layouts.js');
+  const s = parseSections('[list]\nrow 99\ntext 1 2 3\nlabel 1 2 3\n[header]\nrow 30\nbox 0 0 1 1\npart sparkle\npart clock gap=4\ntitle\n');
+  assert.equal(s.list.row, 42);
+  assert.deepEqual(s.list.els.map((e) => e.kind), ['label']);
+  assert.deepEqual(s.header, [{ kind: 'part', part: 'clock', gap: '4' }, { kind: 'title' }]);
+});
+
+test('the built-in layouts are the firmware’s, word for word (when the firmware is next to Echo Library)', async () => {
+  const fs = await import('node:fs');
+  const url = new URL('../../ReChord/firmware/ui/layout.c', import.meta.url);
+  if (!fs.existsSync(url)) return;
+  const src = fs.readFileSync(url, 'utf8');
+  for (const [name, v] of [['Modern', 'k_modern'], ['Retro', 'k_retro']]) {
+    const m = src.match(new RegExp(`static const char ${v}\\[\\] =([\\s\\S]*?);\\r?\\n`));
+    const text = [...m[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1].replace(/\\n/g, '\n')).join('');
+    assert.equal(BUILTIN_LAYOUTS[name], text, name);
+  }
+});
+
+test('the editor: list-row elements and their boxes', async () => {
+  const { newRowElement, ROW_KINDS, resizable } = await import('../src/layouts.js');
+  for (const k of ROW_KINDS) {
+    const e = newRowElement(k);
+    assert.deepEqual(parseLine(lineOf(e), 'list'), e, k);
+  }
+  const els = [newRowElement('select'), newRowElement('chev')];
+  assert.deepEqual(hitTest(els, 306, 8), { i: 1, handle: false }, 'the arrow, over the cursor');
+  assert.equal(resizable(els[1]), false);
+  assert.equal(boxOf(newRowElement('scroll'), 30).h, 30, 'the scroll bar: the row’s height');
+});

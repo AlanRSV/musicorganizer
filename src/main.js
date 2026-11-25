@@ -26,8 +26,9 @@ import { TOKENS, BUILTINS, THEME_DIR, derive, nameProblem, cleanName, fileNameOf
   readability, shown, RETRO_DIR, RETRO_KEYS, RETRO_BUILTINS, RETRO_FILES_MAX, retroDerive, retroNameProblem,
   retroFileText, parseRetroFile, retroReadability, pictureColours, themesFromPicture } from './themes.js';
 import { SCREENS, RETRO_SCREENS, PREVIEW_W, PREVIEW_H, drawPreview } from './themepreview.js';
-import { LAYOUT_DIR, LAYOUT_MAX, LAYOUT_FILES, BAND_Y, KINDS as LAYOUT_KINDS, FIELDS, FONTS, ROLES, BUILTIN_LAYOUTS, parseLayout,
-  layoutFileText, boxOf, newElement, drawLayout, hitTest } from './layouts.js';
+import { LAYOUT_DIR, LAYOUT_MAX, LAYOUT_FILES, BAND_Y, KINDS as LAYOUT_KINDS, FIELDS, FONTS, ROLES, BUILTIN_LAYOUTS,
+  fullLayout, layoutFileText, newElement, drawLayout, hitTest, drawList, ROW_KINDS, LROW_MAX, LIST_Y, LIST_H, ROW_MIN,
+  ROW_MAXH, PARTS, newRowElement } from './layouts.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('tag-dialog');
@@ -2180,13 +2181,23 @@ function themeLookChips() {
 const layEd = {
   name: 'My layout',
   from: 'b:Modern',
-  els: parseLayout(BUILTIN_LAYOUTS.Modern),
+  ...layoutParts(BUILTIN_LAYOUTS.Modern),
+  screen: 'np',                   // the screen being edited: np, list, header
   sel: -1,
   colors: 'm:Classic',            // the preview's colours: a Modern theme or a Retro one
   onPlayer: [],
   scannedFor: null,
   status: '',
 };
+
+// a layout's three screens, for the editor (a section the file lacks: the built-in's of base)
+function layoutParts(text, base = 'Modern') {
+  const f = fullLayout(text, base);
+  return { els: f.np, list: f.list, header: f.header };
+}
+// the elements the screen's canvas edits, and where their y counts from
+const layCur = () => (layEd.screen === 'list' ? { els: layEd.list.els, off: LIST_Y, row: layEd.list.row }
+  : layEd.screen === 'np' ? { els: layEd.els, off: 0, row: 0 } : { els: [], off: 0, row: 0 });
 
 function layColors() {
   const [k, n] = [layEd.colors.slice(0, 1), layEd.colors.slice(2)];
@@ -2195,10 +2206,52 @@ function layColors() {
   return Object.fromEntries(Object.entries(c).map(([key, v]) => [key, shown(v)]));
 }
 
+const ROW_KIND_NAMES = { select: 'Cursor', mark: 'Mark', label: 'Name', value: 'Value', chev: 'Arrow', scroll: 'Scroll bar', box: 'Box', frame: 'Frame' };
+
+// the header's parts: shown or not, in order, each one's look
+function renderHeaderParts() {
+  const H = layEd.header;
+  const roles = (v, dflt) => `<option value="" ${!v ? 'selected' : ''}>(${esc(dflt)})</option>` + ROLES.map((r) => `<option ${v === r ? 'selected' : ''}>${r}</option>`).join('');
+  const fonts = (v, none) => (none ? `<option value="" ${!v ? 'selected' : ''}>${esc(none)}</option>` : '') +
+    FONTS.map(([f, n]) => `<option value="${f}" ${v === f ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  const field = (i, k, label, html) => `<label style="display:flex;flex-direction:column;gap:2px;font-size:11px">${label}${html.replace('<select', `<select data-lh="${i}:${k}"`).replace('<input', `<input data-lh="${i}:${k}"`)}</label>`;
+  const numIn = (v, w = 52) => `<input class="input" type="number" value="${esc(v ?? '')}" placeholder="0" style="width:${w}px">`;
+  const sel = (html) => `<select class="input" style="max-width:120px">${html}</select>`;
+  const words = new Set(['percent', 'clock', 'volume', 'play']);
+  const shown = H.map((e, i) => [e, i]).filter(([e]) => e.kind === 'part');
+  const hidden = PARTS.filter(([p]) => !H.some((e) => e.part === p));
+  const ti = H.findIndex((e) => e.kind === 'title'), t = H[ti];
+  const rows = shown.map(([e, i], n) => `
+    <div style="display:flex;gap:6px;align-items:flex-end;flex-wrap:wrap;border-top:1px solid var(--line,#8883);padding-top:6px">
+      <label style="display:flex;gap:6px;align-items:center;min-width:120px;font-size:13px">
+        <input type="checkbox" data-lh-show="${e.part}" checked> ${esc((PARTS.find(([p]) => p === e.part) || [, e.part])[1])}</label>
+      <button type="button" class="btn small" data-lh-move="${i}:-1" ${n === 0 ? 'disabled' : ''} title="Further right">→</button>
+      <button type="button" class="btn small" data-lh-move="${i}:1" ${n === shown.length - 1 ? 'disabled' : ''} title="Further left">←</button>
+      ${field(i, 'gap', 'Gap', numIn(e.gap))}
+      ${words.has(e.part) ? field(i, 'font', 'Font', sel(fonts(e.font || 'b13'))) + field(i, 'y', 'Y', numIn(e.y)) : ''}
+      ${field(i, 'color', 'Colour', sel(roles(e.color, e.part === 'volume' ? 'text' : 'text_dim')))}
+    </div>`).join('');
+  return `<b>Header</b>
+    <div class="faint" style="font-size:12px">From the right edge, in this order. Gap: the room to its right.</div>
+    ${rows}
+    ${hidden.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;border-top:1px solid var(--line,#8883);padding-top:6px">${hidden.map(([p, n]) => `
+      <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" data-lh-show="${p}"> ${esc(n)}</label>`).join('')}</div>` : ''}
+    ${t ? `<div style="display:flex;gap:6px;align-items:flex-end;flex-wrap:wrap;border-top:1px solid var(--line,#8883);padding-top:6px">
+      <b style="min-width:120px;font-size:13px">Title</b>
+      ${field(ti, 'font', 'Font', sel(fonts(t.font || 'b13')))}
+      ${t.font === 'px' ? field(ti, 'alt', 'When pixel lacks a letter', sel(fonts(t.alt, '(Regular)'))) : ''}
+      ${field(ti, 'y', 'Y', numIn(t.y))}
+      ${field(ti, 'color', 'Colour', sel(roles(t.color, 'text')))}
+      ${field(ti, 'on', 'Icon', sel(roles(t.on, 'text_dim')))}
+      <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" data-lh-np="${ti}" ${t.np === 'volume' ? 'checked' : ''}> Now Playing: play mark and volume (as Retro)</label>
+    </div>` : ''}`;
+}
+
 function renderLayouts() {
   const L = layEd;
   const canSave = !!state.root && state.fw.id === 'rechord';
-  const e = L.els[L.sel];
+  const cur = layCur();
+  const e = cur.els[L.sel];
   const opt = (list, v) => list.map(([val, label]) => `<option value="${esc(val)}" ${String(v ?? '') === val ? 'selected' : ''}>${esc(label)}</option>`).join('');
   const roles = (v, dflt) => `<option value="" ${!v ? 'selected' : ''}>(${esc(dflt)})</option>` + ROLES.map((r) => `<option ${v === r ? 'selected' : ''}>${r}</option>`).join('');
   const num = (k, label) => `<label style="display:flex;flex-direction:column;gap:2px;font-size:12px">${label}
@@ -2207,8 +2260,46 @@ function renderLayouts() {
       <select class="input" data-ly-opt="${k}">${html}</select></label>`;
   const chk = (k, label, on = '1') => `<label style="display:flex;gap:6px;align-items:center;font-size:13px">
       <input type="checkbox" data-ly-chk="${k}" data-on="${on}" ${e[k] === on ? 'checked' : ''}> ${label}</label>`;
-  let props = '<div class="faint" style="font-size:13px">Click something on the screen to change it, drag it to move it, drag its pink corner to resize it (arrow keys nudge it). Or add something:</div>';
-  if (e) {
+  let props = `<div class="faint" style="font-size:13px">Click something on the screen to change it, drag it to move it, drag its pink corner to resize it (arrow keys nudge it). Or add something.${L.screen === 'list' ? ' A row’s places count from its top-left: change the first row, every row follows.' : ''}</div>`;
+  const fontsOr = (none) => [['', none], ...FONTS];
+  if (L.screen === 'header') {
+    props = renderHeaderParts();
+  } else if (e && L.screen === 'list') {
+    const k = e.kind;
+    const place = k === 'scroll' ? num('x', 'X') : k === 'mark' || k === 'chev' ? num('x', 'X') + num('y', k === 'chev' && e.style === 'text' ? 'Y (baseline)' : 'Y')
+      : k === 'label' || k === 'value' ? num('x', 'X') + num('y', 'Y (baseline)') + num('w', 'Width')
+        : num('x', 'X') + num('y', 'Y') + num('w', 'Width') + num('h', 'Height');
+    let own = '';
+    if (k === 'select') own = sel('color', 'Colour', roles(e.color, 'sel_bg'));
+    else if (k === 'box' || k === 'frame') own = sel('color', 'Colour', roles(e.color, 'divider'));
+    else if (k === 'mark') {
+      own = `<div class="faint" style="font-size:12px">The row’s icon, the playing speaker, a radio mark, or a track’s number (in its own box):</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">${num('numx', 'Number X')}${num('numw', 'Number width')}${num('numy', 'Number Y (baseline)')}</div>` +
+        sel('numfont', 'Number font', opt(FONTS, e.numfont || 'b13')) + chk('icons', 'No section icons (only the marks)', '0') +
+        sel('color', 'Colour', roles(e.color, 'text_dim')) + sel('on', 'Colour when on or playing', roles(e.on, 'accent'));
+    } else if (k === 'label') {
+      own = sel('font', 'Font', opt(FONTS, e.font || 'b13')) + sel('bold', 'Font of a bold row', opt(fontsOr('(the same)'), e.bold || '')) +
+        num('after', 'Indent after a mark') + sel('color', 'Colour', roles(e.color, 'text'));
+    } else if (k === 'value') {
+      own = sel('font', 'Font', opt(FONTS, e.font || 'b13')) + `<div style="display:flex;gap:8px;flex-wrap:wrap">${num('gap', 'Room before it')}${num('max', 'Widest (0: any)')}</div>` +
+        sel('color', 'Colour', roles(e.color, 'value'));
+    } else if (k === 'chev') {
+      own = sel('style', 'Style', opt([['', 'Arrow icon'], ['text', 'A “>” in a font']], e.style || '')) +
+        (e.style === 'text' ? sel('font', 'Font', opt(FONTS, e.font || 'b13')) : '') +
+        num('take', 'Room it takes from the right') + sel('color', 'Colour', roles(e.color, 'text_dim'));
+    } else if (k === 'scroll') {
+      own = sel('style', 'Style', opt([['', 'A line'], ['outline', 'Outlined']], e.style || '')) +
+        sel('color', 'Thumb', roles(e.color, e.style === 'outline' ? 'text' : 'scroll')) +
+        sel('track', e.style === 'outline' ? 'Outline' : 'Track', roles(e.track, e.style === 'outline' ? 'text' : 'divider'));
+    }
+    props = `<div style="display:flex;justify-content:space-between;align-items:center"><b style="text-transform:capitalize">${esc(ROW_KIND_NAMES[k] || k)}</b>
+        <span style="display:flex;gap:6px">
+          <button type="button" class="btn small" data-ly-act="back" title="Draw it under the others">Back</button>
+          <button type="button" class="btn small" data-ly-act="front" title="Draw it over the others">Front</button>
+          <button type="button" class="btn small danger" data-ly-act="del">Remove</button></span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${place}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;flex-direction:column">${own}</div>`;
+  } else if (e) {
     const place = e.kind === 'badge' ? num('x', 'X (−1: after the badge before)') + num('y', 'Y')
       : num('x', 'X') + num('y', e.kind === 'text' ? 'Y (baseline)' : 'Y') + num('w', e.kind === 'cover' ? 'Size' : 'Width') +
         (e.kind === 'text' || e.kind === 'cover' ? '' : num('h', 'Height'));
@@ -2249,19 +2340,31 @@ function renderLayouts() {
   }
   return `
     <div class="head"><div><h1>Themes</h1>
-      <div class="sub">Layouts move, resize and add to what GILB’s Now Playing shows; the theme still gives the colours.
+      <div class="sub">Layouts move, resize and add to what GILB’s Now Playing, lists and header show; the theme still gives the colours.
         Saved as <span class="mono">${LAYOUT_DIR}/&lt;name&gt;.txt</span> on the player. More screens come later.</div>${themeLookChips()}</div></div>
     <div class="card" id="ly-ed" style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start">
       <div style="display:flex;flex-direction:column;gap:8px;flex:1 1 420px;min-width:0">
+        <div class="chips" role="group" aria-label="Screen">
+          ${[['np', 'Now Playing'], ['list', 'Lists'], ['header', 'Header']].map(([v, n]) => `<button type="button" class="chip" data-ly-screen="${v}" aria-pressed="${L.screen === v}">${n}</button>`).join('')}</div>
         <canvas id="ly-cv" tabindex="0" width="${320 * 3}" height="${170 * 3}"
-          style="width:${320 * 2}px;max-width:100%;border-radius:8px;background:#000;touch-action:none;cursor:crosshair;outline:none" aria-label="Now Playing in this layout"></canvas>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          style="width:${320 * 2}px;max-width:100%;border-radius:8px;background:#000;touch-action:none;cursor:${L.screen === 'header' ? 'default' : 'crosshair'};outline:none" aria-label="${L.screen === 'np' ? 'Now Playing' : 'A list'} in this layout"></canvas>
+        ${L.screen === 'np' ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
           <span class="faint" style="font-size:13px">Add:</span>
           ${LAYOUT_KINDS.map((k) => `<button type="button" class="btn small" data-ly-add="${k}" style="text-transform:capitalize">${k === 'bar' ? 'Progress bar' : k}</button>`).join('')}
           <span class="faint" style="font-size:12px;margin-left:auto">${L.els.length} of ${LAYOUT_MAX}</span>
         </div>
         <div class="faint" style="font-size:12px">From y ${BAND_Y} down is the band: a VOL press or a held skip shows the volume or seek bar there
-          for a moment, over what starts there (a panel reaching into it stays, under the bar).</div>
+          for a moment, over what starts there (a panel reaching into it stays, under the bar).</div>` : L.screen === 'list' ? `
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <span class="faint" style="font-size:13px">Add:</span>
+          ${ROW_KINDS.filter((k) => ['box', 'frame'].includes(k) || !L.list.els.some((x) => x.kind === k)).map((k) => `<button type="button" class="btn small" data-ly-add="${k}">${ROW_KIND_NAMES[k]}</button>`).join('')}
+          <span class="faint" style="font-size:12px;margin-left:auto">${L.list.els.length} of ${LROW_MAX}</span>
+        </div>
+        <label style="display:flex;gap:8px;align-items:center;font-size:13px">Row height
+          <input class="input" type="number" id="ly-row" min="${ROW_MIN}" max="${ROW_MAXH}" value="${L.list.row}" style="width:70px">
+          <span class="faint">${Math.min(8, Math.floor(LIST_H / L.list.row))} rows on the screen</span></label>
+        <div class="faint" style="font-size:12px">Every list uses these rows: Home, Library, Folders, Settings, options and pickers. The sample shows a cursor row, the playing song, a track number, radio marks, a bold row and an off row.</div>` : `
+        <div class="faint" style="font-size:12px">The header’s parts sit from the right edge in their order; the title takes what is left. The preview shows a list’s header; Now Playing’s is on the Now Playing screen.</div>`}
       </div>
       <div style="display:flex;flex-direction:column;gap:10px;flex:1 1 280px;min-width:260px">
         <label style="display:flex;flex-direction:column;gap:4px"><b>Name</b>
@@ -2304,7 +2407,8 @@ function setupLayouts() {
   const L = layEd;
   const $ = (id) => document.getElementById(id);
   const canSave = !!state.root && state.fw.id === 'rechord';
-  const draw = () => drawLayout(cv, L.els, layColors(), L.sel);
+  const draw = () => (L.screen === 'np' ? drawLayout(cv, L.els, layColors(), L.sel, undefined, L.header)
+    : drawList(cv, L.list, L.header, layColors(), L.screen === 'list' ? L.sel : -1));
   const status = (s) => { L.status = s; $('ly-status').textContent = s; };
   draw();
 
@@ -2331,12 +2435,13 @@ function setupLayouts() {
   };
   let drag = null;
   cv.addEventListener('pointerdown', (ev) => {
-    const [x, y] = at(ev);
-    const h = hitTest(L.els, x, y);
+    if (L.screen === 'header') return;
+    const [x, y] = at(ev), C = layCur();
+    const h = hitTest(C.els, x, y - C.off, C.row);
     const was = L.sel;
     L.sel = h.i;
     if (h.i >= 0) {
-      const e = L.els[h.i];
+      const e = C.els[h.i];
       drag = { x, y, ex: e.x, ey: e.y, ew: e.w, eh: e.h, handle: h.handle };
       cv.setPointerCapture(ev.pointerId);
     }
@@ -2345,31 +2450,32 @@ function setupLayouts() {
   });
   cv.addEventListener('pointermove', (ev) => {
     if (!drag || L.sel < 0) return;
-    const [x, y] = at(ev), e = L.els[L.sel], dx = Math.round(x - drag.x), dy = Math.round(y - drag.y);
+    const [x, y] = at(ev), e = layCur().els[L.sel], dx = Math.round(x - drag.x), dy = Math.round(y - drag.y);
+    if (!e) return;
     if (drag.handle) {
       e.w = Math.max(4, drag.ew + dx);
       if (e.kind === 'cover') e.h = e.w;
-      else if (e.kind !== 'text') e.h = Math.max(1, drag.eh + dy);
+      else if (!['text', 'label', 'value'].includes(e.kind)) e.h = Math.max(1, drag.eh + dy);
     } else {
       e.x = Math.max(e.kind === 'badge' && drag.ex < 0 ? -1 : 0, Math.min(319, drag.ex + dx));
-      e.y = Math.max(0, Math.min(169, drag.ey + dy));
+      if (e.kind !== 'scroll') e.y = Math.max(0, Math.min(169, drag.ey + dy));
     }
     draw();
   });
   cv.addEventListener('pointerup', () => { if (drag) { drag = null; render(); } });
   cv.addEventListener('keydown', (ev) => {
-    const e = L.els[L.sel];
+    const els = layCur().els, e = els[L.sel];
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[ev.key];
     if (!e) return;
     if (d) {
       ev.preventDefault();
       const k = ev.shiftKey ? 5 : 1;
       e.x += d[0] * k;
-      e.y += d[1] * k;
+      if (e.kind !== 'scroll') e.y += d[1] * k;
       draw();
     } else if (ev.key === 'Delete' || ev.key === 'Backspace') {
       ev.preventDefault();
-      L.els.splice(L.sel, 1);
+      els.splice(L.sel, 1);
       L.sel = -1;
       render();
     }
@@ -2378,23 +2484,75 @@ function setupLayouts() {
 
   for (const b of document.querySelectorAll('[data-ly-add]')) {
     b.addEventListener('click', () => {
-      if (L.els.length >= LAYOUT_MAX) return status(`The player draws up to ${LAYOUT_MAX} elements.`);
-      L.els.push(newElement(b.dataset.lyAdd));
-      L.sel = L.els.length - 1;
+      const els = layCur().els, max = L.screen === 'list' ? LROW_MAX : LAYOUT_MAX;
+      if (els.length >= max) return status(`The player draws up to ${max} elements here.`);
+      els.push(L.screen === 'list' ? newRowElement(b.dataset.lyAdd) : newElement(b.dataset.lyAdd));
+      L.sel = els.length - 1;
       render();
     });
   }
   for (const b of document.querySelectorAll('[data-ly-act]')) {
     b.addEventListener('click', () => {
-      const i = L.sel, a = b.dataset.lyAct;
+      const els = layCur().els, i = L.sel, a = b.dataset.lyAct;
       if (i < 0) return;
-      if (a === 'del') { L.els.splice(i, 1); L.sel = -1; }
-      else if (a === 'front' && i < L.els.length - 1) { L.els.push(L.els.splice(i, 1)[0]); L.sel = L.els.length - 1; }
-      else if (a === 'back' && i > 0) { L.els.unshift(L.els.splice(i, 1)[0]); L.sel = 0; }
+      if (a === 'del') { els.splice(i, 1); L.sel = -1; }
+      else if (a === 'front' && i < els.length - 1) { els.push(els.splice(i, 1)[0]); L.sel = els.length - 1; }
+      else if (a === 'back' && i > 0) { els.unshift(els.splice(i, 1)[0]); L.sel = 0; }
       render();
     });
   }
-  const e = L.els[L.sel];
+  for (const b of document.querySelectorAll('[data-ly-screen]')) {
+    b.addEventListener('click', () => { L.screen = b.dataset.lyScreen; L.sel = -1; render(); });
+  }
+  $('ly-row')?.addEventListener('change', (ev) => {
+    const v = parseInt(ev.target.value, 10);
+    if (Number.isNaN(v)) return render();
+    const was = L.list.row;
+    L.list.row = Math.max(ROW_MIN, Math.min(ROW_MAXH, v));
+    for (const x of L.list.els) if (x.kind === 'select' && x.y === 0 && x.h === was) x.h = L.list.row;   // (the cursor: the row's height)
+    render();
+  });
+  // the header's parts
+  const H = L.header;
+  for (const c of document.querySelectorAll('[data-lh-show]')) {
+    c.addEventListener('change', () => {
+      const p = c.dataset.lhShow, i = H.findIndex((x) => x.part === p);
+      if (c.checked && i < 0) {
+        const ti = H.findIndex((x) => x.kind === 'title');
+        const part = { kind: 'part', part: p, gap: '8' };
+        if (['percent', 'clock'].includes(p)) Object.assign(part, { font: 's8', y: '13' });
+        else if (['volume', 'play'].includes(p)) Object.assign(part, { font: 'b13', y: '14' });
+        H.splice(ti < 0 ? H.length : ti, 0, part);
+      } else if (!c.checked && i >= 0) H.splice(i, 1);
+      render();
+    });
+  }
+  for (const b of document.querySelectorAll('[data-lh-move]')) {
+    b.addEventListener('click', () => {
+      const [i, d] = b.dataset.lhMove.split(':').map(Number);
+      let j = i + d;
+      while (j >= 0 && j < H.length && H[j].kind !== 'part') j += d;
+      if (j < 0 || j >= H.length) return;
+      [H[i], H[j]] = [H[j], H[i]];
+      render();
+    });
+  }
+  for (const inp of document.querySelectorAll('[data-lh]')) {
+    inp.addEventListener('change', () => {
+      const [i, k] = inp.dataset.lh.split(':');
+      const el = H[+i];
+      if (!el) return;
+      if (inp.value === '') delete el[k];
+      else el[k] = inp.value;
+      render();
+    });
+  }
+  document.querySelector('[data-lh-np]')?.addEventListener('change', (ev) => {
+    const el = H[+ev.target.dataset.lhNp];
+    if (ev.target.checked) el.np = 'volume'; else delete el.np;
+    render();
+  });
+  const e = layCur().els[L.sel];
   for (const inp of document.querySelectorAll('[data-ly-num]')) {
     inp.addEventListener('input', () => {
       const v = parseInt(inp.value, 10);
@@ -2428,14 +2586,14 @@ function setupLayouts() {
   $('ly-from').addEventListener('change', async (ev) => {
     const v = ev.target.value, name = v.slice(2);
     if (v.startsWith('b:')) {
-      L.els = parseLayout(BUILTIN_LAYOUTS[name]);
+      Object.assign(L, layoutParts(BUILTIN_LAYOUTS[name], name));
       if (name === 'Retro' && L.colors.startsWith('m:')) L.colors = 'r:LCD';
       if (name === 'Modern' && L.colors.startsWith('r:')) L.colors = 'm:Classic';
     } else {
       const p = L.onPlayer.find((x) => x.name === name);
       try {
         const f = await (await (await getDir(state.root, LAYOUT_DIR)).getFileHandle(p.file)).getFile();
-        L.els = parseLayout(await f.text());
+        Object.assign(L, layoutParts(await f.text(), L.colors.startsWith('r:') ? 'Retro' : 'Modern'));
         L.name = name;
       } catch (err) {
         return status(`Couldn’t read ${p.file}: ${err.message}`);
@@ -2450,7 +2608,7 @@ function setupLayouts() {
   $('ly-download').addEventListener('click', () => {
     if (problem()) return status(problem());
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([layoutFileText(cleanName(L.name), L.els)], { type: 'text/plain' }));
+    a.href = URL.createObjectURL(new Blob([layoutFileText(cleanName(L.name), { np: L.els, list: L.list, header: L.header })], { type: 'text/plain' }));
     a.download = fileNameOf(L.name);
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -2467,7 +2625,7 @@ function setupLayouts() {
     try {
       const d = await getDir(state.root, LAYOUT_DIR, true);
       if (existing && existing.file !== fileNameOf(name)) await d.removeEntry(existing.file);
-      await writeFileData(await d.getFileHandle(fileNameOf(name), { create: true }), layoutFileText(name, L.els));
+      await writeFileData(await d.getFileHandle(fileNameOf(name), { create: true }), layoutFileText(name, { np: L.els, list: L.list, header: L.header }));
     } catch (err) {
       return status(`Couldn’t save it: ${err.message}`);
     }
