@@ -1,7 +1,8 @@
 // GILB themes (ReChord's fork): the player's 25 colours (firmware/theme/theme.h), its five built-in themes
 // (firmware/theme/themes_builtin.c), and the theme files it reads from GILB/THEMES/<name>.txt
 // (one `key=#RRGGBB` a line; keys left out keep Classic's colour). Settings > Display > Theme lists
-// them after the built-ins; Refresh themes reads the folder again.
+// them after the built-ins; Refresh themes reads the folder again. Look: Retro has its own themes
+// (below: three colours each, GILB/THEMES/RETRO/), chosen apart from the Modern one.
 //
 // The panel shows 16-bit colour (RGB565): every colour here is shown as the player will show it.
 
@@ -57,10 +58,6 @@ export const BUILTINS = [
   B('Pink', ['1E1218', '2A1A23', '1E1218', '3A2630', '6E5560', 'F8E8EF', 'B8949F', '6E5560', 'FF9CC8', 'FF6FAE', 'FFFFFF',
     'C2427E', 'FFFFFF', '3A2630', 'FF6FAE', '3A2630', 'F8E8EF', 'FFC56B', '26171F', 'F0D8E3', 'A0808C', 'C2427E', 'FF5A5A',
     '5ED69A', 'FFB347']),
-  // Settings › Display › Look: Retro's colours (an old LCD: navy on pale blue-grey)
-  B('LCD', ['C5D0E2', 'BAC6DA', 'C5D0E2', '2A3887', '2A3887', '23317F', '3F4D96', '8A95C0', '23317F', '23317F', 'C5D0E2',
-    '23317F', 'C5D0E2', 'C5D0E2', '23317F', '23317F', 'C5D0E2', '23317F', 'C5D0E2', '23317F', '3F4D96', '9AA6CC', '8C1F2E',
-    '1F6B3A', '7A5200']),
 ];
 export const BASE = BUILTINS[0];         // what a file's missing keys fall back to
 
@@ -193,6 +190,97 @@ export function parseThemeFile(text) {
     applied++;
   }
   return { colors, applied };
+}
+
+// ---- Look: Retro's themes (firmware/theme/themes_builtin.c theme_retro_derive) ----
+// Retro has its own list on the player (Settings › Display › Theme while the Look is Retro): its
+// built-ins, then GILB/THEMES/RETRO/<name>.txt. A Retro file names three colours; the player works
+// out the rest from them (any other key the file names still applies).
+export const RETRO_DIR = 'GILB/THEMES/RETRO';
+export const RETRO_KEYS = [
+  ['glass', 'Glass', 'The background: the LCD’s lit glass'],
+  ['ink', 'Ink', 'Text, lines, bars and segments'],
+  ['highlight', 'Highlight', 'The row the cursor is on'],
+].map(([key, label, hint]) => ({ key, label, hint }));
+export const RETRO_BUILTINS = [
+  { name: 'LCD', glass: '#C5D0E2', ink: '#23317F', highlight: '#23317F' },
+  { name: 'Amber', glass: '#F0A93A', ink: '#3B1D05', highlight: '#3B1D05' },
+  { name: 'Green LCD', glass: '#9BBC0F', ink: '#0F380F', highlight: '#0F380F' },
+  { name: 'Mono', glass: '#C8C8C0', ink: '#101010', highlight: '#101010' },
+];
+export const RETRO_FILES_MAX = 6;        // THEME_RETRO_MAX (10) less the four built-ins
+const RETRO_STATUS = { danger: '#8C1F2E', success: '#1F6B3A', warn: '#7A5200' };
+
+const luma = (hex) => { const [r, g, b] = hexToRgb(shown(hex)); return 0.299 * r + 0.587 * g + 0.114 * b; };
+
+/** All 25 colours from Retro's three, as the player works them out (t/256 steps between them). */
+export function retroDerive({ glass, ink, highlight }) {
+  const m = (a, b, t) => mix(a, b, t / 256);
+  const hl = highlight || ink;
+  const selText = Math.abs(luma(glass) - luma(hl)) >= Math.abs(luma(ink) - luma(hl)) ? glass : ink;
+  const dim = m(ink, glass, 44), rule = m(ink, glass, 12);
+  return {
+    background: glass, header_bg: glass, keybar_bg: glass, bar_track: glass, on_accent: glass, badge_text: glass,
+    surface: m(glass, ink, 18), divider: rule, scroll: rule,
+    text: ink, accent: ink, value: ink, key_text: ink, bar_fill: ink, badge_bg: ink, hires: ink,
+    text_dim: dim, key_hold: dim, text_off: m(ink, glass, 160),
+    sel_bg: hl, sel_text: selText, key_press: m(glass, hl, 64),
+    ...RETRO_STATUS,
+  };
+}
+
+/** Now Playing's darker panel in Retro (ui/screens.c np_draw): 36/256 of the way to the ink. */
+export const retroPanel = (c) => mix(c.background, c.text, 36 / 256);
+
+/** Why a Retro theme's name can't be used, or ''. */
+export function retroNameProblem(name) {
+  const n = cleanName(name);
+  if (!n) return 'Give it a name (letters, digits, spaces, - and _).';
+  if (RETRO_BUILTINS.some((b) => b.name.toLowerCase() === n.toLowerCase())) return `“${n}” is a built-in Retro theme’s name: the player would skip the file.`;
+  return '';
+}
+
+/** The Retro file the player reads: its three colours. */
+export function retroFileText(name, c) {
+  return [`# ${cleanName(name)}: a GILB Retro theme (Echo Library)`,
+    `glass=${c.glass.toUpperCase()}`, `ink=${c.ink.toUpperCase()}`, `highlight=${(c.highlight || c.ink).toUpperCase()}`]
+    .join('\r\n') + '\r\n';
+}
+
+const RETRO_ALIAS = { background: 'glass', bg: 'glass', text: 'ink', sel_bg: 'highlight' };
+/** A Retro file's three colours, as the player reads them (keys left out: LCD's; highlight: the ink). */
+export function parseRetroFile(text) {
+  const { glass, ink } = RETRO_BUILTINS[0];
+  const out = { glass: shown(glass), ink: shown(ink), highlight: null };
+  let applied = 0;
+  for (const raw of String(text).slice(0, FILE_MAX).split(/\r?\n/)) {
+    const line = raw.replace(/\s[;#].*$/, '').trim();
+    if (!line || line[0] === '#' || line[0] === ';') continue;
+    const eq = line.indexOf('=');
+    if (eq < 1) continue;
+    let key = line.slice(0, eq).trim().toLowerCase();
+    key = RETRO_ALIAS[key] || key;
+    if (!(key in out)) continue;
+    const v = line.slice(eq + 1).trim();
+    let hex = null;
+    if (/^#[0-9a-f]{6}$/i.test(v)) hex = shown(v);
+    else if (/^0x[0-9a-f]{1,4}$/i.test(v)) hex = from565(parseInt(v, 16));
+    else if (/^\d{1,5}$/.test(v) && +v < 65536) hex = from565(+v);
+    if (!hex) continue;
+    out[key] = hex.toUpperCase();
+    applied++;
+  }
+  out.highlight = out.highlight || out.ink;
+  return { colors: out, applied };
+}
+
+/** Retro's pairs that may be hard to read: [{ label, ratio, want }]. */
+export function retroReadability(c) {
+  const a = retroDerive(c);
+  return [[a.text, a.background, 'Ink on the glass'], [a.sel_text, a.sel_bg, 'Text on the highlighted row'],
+    [a.text, retroPanel(a), 'Ink on Now Playing’s panel']]
+    .map(([fg, bg, label]) => ({ label, want: 4.5, ratio: contrast(fg, bg) }))
+    .filter((p) => p.ratio < p.want);
 }
 
 // ---- readability ----

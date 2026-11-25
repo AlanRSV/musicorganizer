@@ -3,12 +3,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TOKENS, KEYS, BUILTINS, BASE, to565, from565, shown, mix, contrast, derive, cleanName, nameProblem,
-  fileNameOf, themeFileText, parseThemeFile, readability, FILE_MAX } from '../src/themes.js';
+  fileNameOf, themeFileText, parseThemeFile, readability, FILE_MAX, RETRO_BUILTINS, retroDerive, retroPanel,
+  retroNameProblem, retroFileText, parseRetroFile, retroReadability, to565 as rgb565 } from '../src/themes.js';
 
 test('25 colours, each built-in has all of them', () => {
   assert.equal(TOKENS.length, 25);
   assert.equal(new Set(KEYS).size, 25);
-  assert.deepEqual(BUILTINS.map((b) => b.name), ['Classic', 'Paper', 'Night', 'Contrast', 'Pink', 'LCD']);
+  assert.deepEqual(BUILTINS.map((b) => b.name), ['Classic', 'Paper', 'Night', 'Contrast', 'Pink']);
   for (const b of BUILTINS) for (const k of KEYS) assert.match(b.colors[k], /^#[0-9A-F]{6}$/, `${b.name}.${k}`);
 });
 
@@ -79,4 +80,39 @@ test('parseThemeFile reads what the player reads', () => {
   assert.equal(colors.accent, shown('#FF6FAE'), 'a trailing comment');
   assert.equal(colors.warn, BASE.colors.warn, 'a bad colour keeps Classic’s');
   assert.equal(colors.text, BASE.colors.text, 'a key left out keeps Classic’s');
+});
+
+test('Retro: its own built-ins, each worked out whole and readable', () => {
+  assert.deepEqual(RETRO_BUILTINS.map((b) => b.name), ['LCD', 'Amber', 'Green LCD', 'Mono']);
+  for (const b of RETRO_BUILTINS) {
+    const c = retroDerive(b);
+    assert.deepEqual(Object.keys(c).sort(), [...KEYS].sort(), b.name);
+    assert.deepEqual(retroReadability(b), [], b.name);
+  }
+});
+
+test('Retro: LCD worked out as the player has it (themes_builtin.c, RGB565)', () => {
+  const c = retroDerive(RETRO_BUILTINS[0]);
+  assert.equal(rgb565(c.background), 0xC69C);
+  assert.equal(rgb565(c.text), 0x218F);
+  assert.equal(rgb565(c.sel_text), 0xC69C);
+  assert.ok(Math.abs(rgb565(c.surface) - 0xBE3B) <= 0x21, 'surface within a step');
+  assert.ok(Math.abs(rgb565(c.text_off) - 0x8CB7) <= 0x41, 'unlit segments within a step');
+  assert.equal(retroDerive({ glass: '#C5D0E2', ink: '#23317F', highlight: '#FFFFFF' }).sel_text, '#23317F',
+    'a light highlight takes the ink');
+  assert.notEqual(retroPanel(c), c.background, 'Now Playing’s panel is darker');
+});
+
+test('Retro: names and the three-colour file, read back as the player reads it', () => {
+  assert.match(retroNameProblem('green lcd'), /built-in Retro/);
+  assert.equal(retroNameProblem('Pink'), '', 'a Modern built-in’s name is fine for a Retro theme');
+  const text = retroFileText('Sunset', { glass: '#2B1B3D', ink: '#F2C6E0', highlight: '#FF7FB0' });
+  assert.match(text, /^# Sunset/);
+  assert.match(text, /\r\nglass=#2B1B3D\r\nink=#F2C6E0\r\nhighlight=#FF7FB0\r\n$/);
+  const back = parseRetroFile(text);
+  assert.equal(back.applied, 3);
+  assert.deepEqual(back.colors, { glass: shown('#2B1B3D'), ink: shown('#F2C6E0'), highlight: shown('#FF7FB0') });
+  const short = parseRetroFile('ink=#000000\n');
+  assert.equal(short.colors.glass, shown('#C5D0E2'), 'glass left out: LCD’s');
+  assert.equal(short.colors.highlight, '#000000', 'highlight left out: the ink');
 });

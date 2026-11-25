@@ -23,8 +23,9 @@ import { measure, replayGainPatches, decodeRate } from './loudness.js';
 import { SPLASH_W, SPLASH_H, SPLASH_BYTES, SPLASH_DIR, SPLASH_NAME, rgb565ToRgba, renderSplash } from './splash.js';
 import { TIME_DIR, TIME_NAME, timeFileText } from './playerclock.js';
 import { TOKENS, BUILTINS, THEME_DIR, derive, nameProblem, cleanName, fileNameOf, themeFileText, parseThemeFile,
-  readability, shown } from './themes.js';
-import { SCREENS, PREVIEW_W, PREVIEW_H, drawPreview } from './themepreview.js';
+  readability, shown, RETRO_DIR, RETRO_KEYS, RETRO_BUILTINS, RETRO_FILES_MAX, retroDerive, retroNameProblem,
+  retroFileText, parseRetroFile, retroReadability } from './themes.js';
+import { SCREENS, RETRO_SCREENS, PREVIEW_W, PREVIEW_H, drawPreview } from './themepreview.js';
 
 const app = document.getElementById('app');
 const dialog = document.getElementById('tag-dialog');
@@ -2090,6 +2091,15 @@ async function setupSplash() {
 const SIMPLE = [['background', 'Background'], ['text', 'Text'], ['accent', 'Accent'], ['sel_bg', 'Selected row']];
 const pick4 = (c) => Object.fromEntries(SIMPLE.map(([k]) => [k, c[k]]));
 const themeEd = {
+  look: 'modern',                // which Look's themes the page edits: modern or retro
+  retro: {                       // Look: Retro's editor: three colours (themes.js retroDerive)
+    name: 'My Retro theme',
+    from: 'LCD',
+    c: { glass: RETRO_BUILTINS[0].glass, ink: RETRO_BUILTINS[0].ink, highlight: RETRO_BUILTINS[0].highlight },
+    onPlayer: [],                // [{ name, file }]: GILB/THEMES/RETRO/ on the open player
+    scannedFor: null,
+    status: '',
+  },
   name: 'My theme',
   mode: 'simple',                // simple: four colours make the rest; all: each of the 25
   from: 'Pink',                  // the built-in or player file it started from
@@ -2101,7 +2111,16 @@ const themeEd = {
 };
 const PLAYER_FILE_THEMES = 11;   // THEME_MAX (16) less the five built-ins
 
+// The Look switch at the top of the page: Modern and Retro keep separate themes on the player.
+function themeLookChips() {
+  const t = themeEd;
+  return `<div class="chips" style="margin-top:8px" role="group" aria-label="Which look">
+    <button type="button" class="chip" data-th-look="modern" aria-pressed="${t.look === 'modern'}">Modern</button>
+    <button type="button" class="chip" data-th-look="retro" aria-pressed="${t.look === 'retro'}">Retro</button></div>`;
+}
+
 function renderThemes() {
+  if (themeEd.look === 'retro') return renderRetroThemes();
   const t = themeEd;
   const canSave = !!state.root && state.fw.id === 'rechord';
   const swatch = (attr, key, value, label, hint = '') => `
@@ -2118,7 +2137,8 @@ function renderThemes() {
   return `
     <div class="head"><div><h1>Themes</h1>
       <div class="sub">Make a colour theme for GILB and see it as the player will show it (its 16-bit colour).
-        Saved as <span class="mono">${THEME_DIR}/&lt;name&gt;.txt</span> on the player.</div></div></div>
+        Saved as <span class="mono">${THEME_DIR}/&lt;name&gt;.txt</span> on the player. These are the Modern look’s themes;
+        Retro has its own.</div>${themeLookChips()}</div></div>
     <div class="card" id="th-ed" style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start">
       <div style="display:flex;flex-direction:column;gap:12px;flex:1 1 340px;min-width:0">
         ${SCREENS.map(([id, label]) => `
@@ -2164,7 +2184,183 @@ function renderThemes() {
     </div>`;
 }
 
+// ----- Look: Retro's themes: three colours (glass, ink, highlight), GILB/THEMES/RETRO/ -----
+const PLAYER_RETRO_ON = 'Settings › Display › Theme (with Look on Retro)';
+
+function renderRetroThemes() {
+  const r = themeEd.retro;
+  const canSave = !!state.root && state.fw.id === 'rechord';
+  const swatch = (k) => `
+    <label style="display:flex;align-items:center;gap:10px;padding:4px 0" title="${esc(k.hint)}">
+      <input type="color" data-rt-key="${k.key}" value="${String(r.c[k.key]).toLowerCase()}" style="width:40px;height:28px;padding:0;border:0;background:none;cursor:pointer">
+      <span style="flex:1">${esc(k.label)} <span class="faint" style="font-size:12px">${esc(k.hint)}</span></span>
+      <span class="mono faint" style="font-size:12px" data-rt-hex="${k.key}">${esc(String(r.c[k.key]).toUpperCase())}</span>
+    </label>`;
+  return `
+    <div class="head"><div><h1>Themes</h1>
+      <div class="sub">Colours for GILB’s Retro look, kept apart from the Modern themes: three colours, the player works out
+        the rest (faint segments, Now Playing’s darker panel, dim text). Saved as
+        <span class="mono">${RETRO_DIR}/&lt;name&gt;.txt</span> on the player.</div>${themeLookChips()}</div></div>
+    <div class="card" id="rt-ed" style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start">
+      <div style="display:flex;flex-direction:column;gap:12px;flex:1 1 340px;min-width:0">
+        ${RETRO_SCREENS.map(([id, label]) => `
+          <div style="display:flex;flex-direction:column;gap:4px">
+            <span class="faint" style="font-size:12px">${esc(label)}</span>
+            <canvas data-rt-screen="${id}" width="${PREVIEW_W * 2}" height="${PREVIEW_H * 2}"
+              style="width:${PREVIEW_W * 1.5}px;max-width:100%;border-radius:8px;background:#000" aria-label="${esc(label)} in this theme"></canvas>
+          </div>`).join('')}
+        <span class="faint" style="font-size:12px">A close sketch: the player draws Retro in its own pixel font.</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;flex:1 1 300px;min-width:260px">
+        <label style="display:flex;flex-direction:column;gap:4px"><b>Name</b>
+          <input class="input" id="rt-name" maxlength="40" value="${esc(r.name)}" autocomplete="off"></label>
+        <div class="faint" id="rt-name-warn" style="font-size:13px;color:var(--warn, #c80)">${esc(retroNameProblem(r.name))}</div>
+        <label style="display:flex;flex-direction:column;gap:4px"><b>Start from</b>
+          <select class="input" id="rt-from">
+            <optgroup label="Built-in">${RETRO_BUILTINS.map((b) => `<option value="b:${b.name}" ${r.from === b.name ? 'selected' : ''}>${b.name}</option>`).join('')}</optgroup>
+            ${r.onPlayer.length ? `<optgroup label="On the player">${r.onPlayer.map((p) => `<option value="p:${esc(p.name)}" ${r.from === p.name ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>` : ''}
+          </select></label>
+        <div>${RETRO_KEYS.map(swatch).join('')}</div>
+        <div id="rt-warn" style="font-size:13px"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${canSave ? `<button type="button" class="btn primary" id="rt-save">Save to player</button>` : ''}
+          <button type="button" class="btn ${canSave ? '' : 'primary'}" id="rt-download">Download the file</button>
+          ${canSave && r.onPlayer.some((p) => p.name === r.from) ? `<button type="button" class="btn danger" id="rt-delete">Delete “${esc(r.from)}” from the player</button>` : ''}
+        </div>
+        <div class="faint" id="rt-status" style="font-size:13px;min-height:1em">${esc(r.status)}</div>
+      </div>
+    </div>
+    <div class="card" style="font-size:14px">
+      <b>Using it on the player</b> (GILB)
+      <ol style="margin:6px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:4px">
+        <li>${canSave ? '<b>Save to player</b>, then eject the player.' : `Download the file and copy it to <span class="mono">${RETRO_DIR}</span> on the player (create the folders if needed), then eject.`}</li>
+        <li>On the player, with <b>Settings › Display › Look</b> on Retro: <b>Refresh themes</b>.</li>
+        <li>Then <b>${PLAYER_RETRO_ON}</b>: your theme is listed after LCD, Amber, Green LCD and Mono. Moving the cursor previews it; PLAY picks it.
+          The Modern look keeps its own theme.</li>
+      </ol>
+      <div class="faint" style="font-size:13px;margin-top:6px">The player lists up to ${RETRO_FILES_MAX} Retro theme files.</div>
+    </div>`;
+}
+
+function setupRetroThemes() {
+  const ed = document.getElementById('rt-ed');
+  if (!ed) return;
+  const r = themeEd.retro;
+  const $ = (id) => document.getElementById(id);
+  const canSave = !!state.root && state.fw.id === 'rechord';
+  const draw = () => {
+    const colors = retroDerive(r.c);
+    for (const cv of ed.querySelectorAll('[data-rt-screen]')) drawPreview(cv, cv.dataset.rtScreen, colors);
+    const bad = retroReadability(r.c);
+    $('rt-warn').innerHTML = bad.length
+      ? `<b style="color:var(--warn, #c80)">May be hard to read:</b> ${bad.map((p) => `${esc(p.label)} (contrast ${p.ratio.toFixed(1)}, aim for ${p.want}+)`).join('; ')}.`
+      : '<span style="color:var(--ok)">Everything reads clearly.</span>';
+  };
+  const status = (s) => { r.status = s; $('rt-status').textContent = s; };
+  draw();
+
+  if (canSave && r.scannedFor !== state.root) {     // the player's Retro theme files, once per player
+    r.scannedFor = state.root;
+    (async () => {
+      const found = [];
+      try {
+        const d = await getDir(state.root, RETRO_DIR);
+        for await (const [file, h] of d.entries()) {
+          if (h.kind === 'file' && /\.txt$/i.test(file) && !file.startsWith('.')) found.push({ name: file.slice(0, -4), file });
+        }
+      } catch { /* no folder yet */ }
+      found.sort((a, b) => a.name.localeCompare(b.name));
+      r.onPlayer = found;
+      if (found.length && document.getElementById('rt-ed')) render();
+    })();
+  }
+
+  $('rt-name').addEventListener('input', (e) => {
+    r.name = e.target.value;
+    $('rt-name-warn').textContent = retroNameProblem(r.name) || (cleanName(r.name) !== r.name.trim() ? `Saved as “${cleanName(r.name)}”.` : '');
+  });
+  for (const inp of ed.querySelectorAll('[data-rt-key]')) {
+    inp.addEventListener('input', () => {
+      r.c[inp.dataset.rtKey] = inp.value.toUpperCase();
+      ed.querySelector(`[data-rt-hex="${inp.dataset.rtKey}"]`).textContent = inp.value.toUpperCase();
+      draw();
+    });
+  }
+  $('rt-from').addEventListener('change', async (e) => {
+    const [kind, name] = [e.target.value.slice(0, 1), e.target.value.slice(2)];
+    if (kind === 'b') {
+      const b = RETRO_BUILTINS.find((x) => x.name === name);
+      r.c = { glass: b.glass, ink: b.ink, highlight: b.highlight };
+    } else {
+      const p = r.onPlayer.find((x) => x.name === name);
+      try {
+        const f = await (await (await getDir(state.root, RETRO_DIR)).getFileHandle(p.file)).getFile();
+        r.c = parseRetroFile(await f.text()).colors;
+        r.name = name;
+      } catch (err) {
+        return status(`Couldn’t read ${p.file}: ${err.message}`);
+      }
+    }
+    r.from = name;
+    r.status = '';
+    render();
+  });
+  $('rt-download').addEventListener('click', () => {
+    const problem = retroNameProblem(r.name);
+    if (problem) return status(problem);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([retroFileText(r.name, r.c)], { type: 'text/plain' }));
+    a.download = fileNameOf(r.name);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    status(`Downloaded ${fileNameOf(r.name)}. Copy it to ${RETRO_DIR} on the player.`);
+  });
+  $('rt-save')?.addEventListener('click', async () => {
+    const problem = retroNameProblem(r.name);
+    if (problem) return status(problem);
+    const name = cleanName(r.name);
+    const existing = r.onPlayer.find((p) => p.name.toLowerCase() === name.toLowerCase());
+    if (!existing && r.onPlayer.length >= RETRO_FILES_MAX &&
+        !confirm(`The player lists ${RETRO_FILES_MAX} Retro theme files and already has ${r.onPlayer.length}: this one may not show. Save anyway?`)) return;
+    if (existing && r.from !== existing.name && !confirm(`“${existing.name}” is already on the player. Replace it?`)) return;
+    if (!(await needWrite())) return;
+    try {
+      const d = await getDir(state.root, RETRO_DIR, true);
+      if (existing && existing.file !== fileNameOf(name)) await d.removeEntry(existing.file);   // (its case or extension)
+      await writeFileData(await d.getFileHandle(fileNameOf(name), { create: true }), retroFileText(name, r.c));
+    } catch (err) {
+      return status(`Couldn’t save it: ${err.message}`);
+    }
+    r.from = name;
+    r.name = name;
+    r.scannedFor = null;               // (list the folder again)
+    r.status = `Saved as ${RETRO_DIR}/${fileNameOf(name)}. On the player: eject, then (Look on Retro) Settings › Display › Refresh themes.`;
+    render();
+  });
+  $('rt-delete')?.addEventListener('click', async () => {
+    const p = r.onPlayer.find((x) => x.name === r.from);
+    if (!p || !confirm(`Delete ${RETRO_DIR}/${p.file} from the player? If it's the Retro theme in use, the player goes back to LCD at the next Refresh themes.`)) return;
+    if (!(await needWrite())) return;
+    try {
+      await (await getDir(state.root, RETRO_DIR)).removeEntry(p.file);
+    } catch (err) {
+      return status(`Couldn’t delete it: ${err.message}`);
+    }
+    r.onPlayer = r.onPlayer.filter((x) => x !== p);
+    r.from = 'LCD';
+    r.status = `Deleted ${p.file}.`;
+    render();
+  });
+}
+
 function setupThemes() {
+  for (const b of document.querySelectorAll('[data-th-look]')) {
+    b.addEventListener('click', () => {
+      themeEd.look = b.dataset.thLook;
+      render();
+    });
+  }
+  if (themeEd.look === 'retro') return setupRetroThemes();
   const ed = document.getElementById('th-ed');
   if (!ed) return;
   const t = themeEd;

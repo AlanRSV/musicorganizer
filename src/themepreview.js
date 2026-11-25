@@ -1,8 +1,9 @@
 // A GILB screen drawn in a theme's colours, for the theme editor: the Library list, Now Playing
-// and a menu with the key bar. An approximation of the firmware's layout (ui/nav.c, ui/screens.c):
+// and a menu with the key bar, and Look: Retro's list and Now Playing. An approximation of the firmware's
+// layout (ui/nav.c, ui/screens.c, ui/retro.c):
 // the same places and colours, the browser's font. Every colour as the 16-bit panel shows it.
 
-import { shown } from './themes.js';
+import { shown, mix } from './themes.js';
 
 export const PREVIEW_W = 320;
 export const PREVIEW_H = 170;
@@ -180,6 +181,94 @@ function drawMenu(g, c) {
   g.textAlign = 'left';
 }
 
+// ---- Look: Retro (firmware ui/nav.c nav_retro_list, ui/retro.c, ui/screens.c np_draw) ----
+// GILB's pixel font (PX) is the browser's bold monospace here: the places and colours are the player's.
+export const RETRO_SCREENS = [
+  ['rlist', 'Library (Retro)'],
+  ['rnp', 'Now Playing (Retro)'],
+];
+const PXF = (px) => `700 ${px}px "Lucida Console", "Consolas", monospace`;
+
+function retroHeader(g, c, title) {
+  g.fillStyle = c.header_bg;
+  g.fillRect(0, 0, PREVIEW_W, HEAD);
+  g.fillStyle = c.divider;
+  g.fillRect(0, HEAD - 1, PREVIEW_W, 1);
+  g.fillStyle = c.text;
+  g.font = PXF(14);
+  g.textBaseline = 'middle';
+  g.textAlign = 'left';
+  g.fillText(title, 8, HEAD / 2 + 1);
+  g.textAlign = 'right';
+  g.font = PXF(12);
+  g.fillText('100%', 280, HEAD / 2 + 1);
+  g.strokeStyle = c.text;               // the battery
+  g.lineWidth = 1;
+  g.strokeRect(284.5, 6.5, 22, 9);
+  g.fillRect(307, 9, 2, 4);
+  g.fillRect(286, 8, 15, 6);
+}
+
+function drawRetroList(g, c) {
+  retroHeader(g, c, 'Library');
+  const list = [['All songs', '1204'], ['Albums', '87'], ['Artists', '42'], ['Genres', '9'], ['Years', '23'],
+    ['Favourites', 'none yet'], ['Playlists', '3']];
+  g.textBaseline = 'middle';
+  list.forEach(([text, value], i) => {
+    const y = HEAD + 1 + i * ROW, on = i === 1;
+    if (on) {
+      g.fillStyle = c.sel_bg;
+      g.fillRect(0, y, 312, ROW);
+    }
+    g.fillStyle = on ? c.sel_text : c.text;
+    g.font = PXF(14);
+    g.textAlign = 'left';
+    g.fillText(text, 8, y + ROW / 2 + 1);
+    g.textAlign = 'right';
+    g.fillText(value, 284, y + ROW / 2 + 1);
+    g.fillText('>', 306, y + ROW / 2 + 1);
+  });
+  g.strokeStyle = c.text;               // the outlined scrollbar, its thumb solid
+  g.lineWidth = 1;
+  g.strokeRect(313.5, HEAD + 1.5, 5, 145);
+  g.fillStyle = c.text;
+  g.fillRect(315, HEAD + 4, 2, 110);
+}
+
+function drawRetroNp(g, c) {
+  retroHeader(g, c, '▶ -40dB');
+  g.fillStyle = mix(c.background, c.text, 36 / 256);   // the darker panel in a light rim
+  g.fillRect(3, HEAD + 2, PREVIEW_W - 6, PREVIEW_H - HEAD - 5);
+  g.fillStyle = c.text;
+  g.font = PXF(13);
+  g.textAlign = 'left';
+  g.textBaseline = 'alphabetic';
+  g.fillText('1 of 3', 8, 37);
+  g.fillRect(8, 42, 84, 84);            // the cover: a block of the ink, the initials in the glass
+  g.fillStyle = c.background;
+  g.font = `700 30px ${FONT}`;
+  g.textAlign = 'center';
+  g.fillText('PD', 50, 95);
+  g.fillStyle = c.text;
+  g.font = PXF(15);
+  g.textAlign = 'left';
+  ['Low Battery', 'The Testers', 'Pixel Days', '1999'].forEach((s, i) => g.fillText(s, 102, 58 + 22 * i));
+  g.strokeStyle = c.text;               // the outlined progress bar
+  g.lineWidth = 1;
+  g.strokeRect(8.5, 139.5, 303, 9);
+  g.fillStyle = c.bar_fill;
+  g.fillRect(10, 141, 120, 6);
+  g.fillStyle = c.text;
+  g.font = PXF(14);
+  g.fillText('1:12', 8, 165);
+  g.textAlign = 'right';
+  g.fillText('-2:31', 312, 165);
+  g.textAlign = 'center';
+  g.font = PXF(9);
+  g.fillText('99 kbps vbr', 160, 162);
+  g.textAlign = 'left';
+}
+
 /** Draw screen `which` of a theme (colours as #RRGGBB) on a canvas, at its size (any scale). */
 export function drawPreview(canvas, which, colors) {
   const g = canvas.getContext('2d');
@@ -187,5 +276,5 @@ export function drawPreview(canvas, which, colors) {
   g.setTransform(canvas.width / PREVIEW_W, 0, 0, canvas.height / PREVIEW_H, 0, 0);
   g.fillStyle = c.background;
   g.fillRect(0, 0, PREVIEW_W, PREVIEW_H);
-  ({ list: drawList, np: drawNp, menu: drawMenu })[which](g, c);
+  ({ list: drawList, np: drawNp, menu: drawMenu, rlist: drawRetroList, rnp: drawRetroNp })[which](g, c);
 }
