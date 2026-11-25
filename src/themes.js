@@ -283,6 +283,73 @@ export function retroReadability(c) {
     .filter((p) => p.ratio < p.want);
 }
 
+// ---- colours from a picture ----
+// The picture's main colours (a few hundred of its pixels, in buckets of similar colours), then themes made
+// from them: its most common colour for the background (pushed dark or light), its most striking colourful
+// one for the accent, the text and the selection chosen so they read on them.
+const sat = ([r, g, b]) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b); return mx ? (mx - mn) / mx : 0; };
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+/** The main colours of RGBA pixels (a canvas' ImageData.data): [{ rgb, share }], most common first. */
+export function pictureColours(data) {
+  const buckets = new Map();
+  let n = 0;
+  for (let i = 0; i + 3 < data.length; i += 4) {
+    if (data[i + 3] < 128) continue;                     // (see-through)
+    const key = (data[i] >> 4) << 8 | (data[i + 1] >> 4) << 4 | data[i + 2] >> 4;
+    const b = buckets.get(key) || { r: 0, g: 0, b: 0, n: 0 };
+    b.r += data[i]; b.g += data[i + 1]; b.b += data[i + 2]; b.n++;
+    buckets.set(key, b);
+    n++;
+  }
+  const list = [...buckets.values()].map((b) => ({ rgb: [b.r / b.n, b.g / b.n, b.b / b.n], share: b.n / n }))
+    .sort((a, b) => b.share - a.share);
+  const out = [];                                       // close buckets merged into the first of them
+  for (const c of list) {
+    const near = out.find((o) => dist(o.rgb, c.rgb) < 48);
+    if (near) near.share += c.share;
+    else out.push({ ...c });
+  }
+  return out.sort((a, b) => b.share - a.share);
+}
+
+/** A colour pushed to a lightness that reads as a background: dark (towards black) or light (towards white). */
+const toward = (rgb, to, t) => rgbToHex(rgb.map((c) => c + (to - c) * t));
+
+/**
+ * Themes from a picture's colours: [{ label, modern: { background, text, accent, sel_bg }, retro: { glass, ink, highlight } }],
+ * a dark one and a light one (and one from a second accent when the picture has two striking colours).
+ */
+export function themesFromPicture(colours) {
+  if (!colours.length) return [];
+  const base = colours[0].rgb;
+  const vivid = colours.filter((c) => c.share >= 0.01 && dist(c.rgb, base) > 60)
+    .sort((a, b) => sat(b.rgb) ** 2 * Math.sqrt(b.share) - sat(a.rgb) ** 2 * Math.sqrt(a.share));
+  const accents = (vivid.length ? vivid : colours).slice(0, 2).map((c) => c.rgb);
+  const fit = (fg, bg, want) => {                       // fg moved toward white or black until it reads on bg
+    const to = isDark(bg) ? 255 : 0;
+    for (let t = 0; t <= 1.0001; t += 0.05) {
+      const c = toward(hexToRgb(fg), to, t);
+      if (contrast(c, bg) >= want) return c;
+    }
+    return to ? '#FFFFFF' : '#000000';
+  };
+  const make = (label, acc, dark) => {
+    const background = toward(base, dark ? 0 : 255, dark ? 0.7 : 0.86);
+    const text = toward(base, dark ? 255 : 0, dark ? 0.9 : 0.85);
+    const accent = fit(rgbToHex(acc), background, 3);
+    const sel_bg = toward(hexToRgb(accent), dark ? 0 : 255, 0.25);
+    // Retro: a pale glass tinted by the picture and a dark ink from its accent, or (dark) a backlit LCD:
+    // a dark glass and a light ink
+    const glass = dark ? toward(base, 0, 0.6) : toward(base, 255, 0.72);
+    const ink = fit(dark ? toward(acc, 255, 0.45) : toward(acc, 0, 0.55), glass, 7);
+    return { label, modern: { background, text: fit(text, background, 7), accent, sel_bg }, retro: { glass, ink, highlight: ink } };
+  };
+  const out = [make('Dark', accents[0], true), make('Light', accents[0], false)];
+  if (accents[1] && dist(accents[0], accents[1]) > 80) out.push(make('Dark, second colour', accents[1], true));
+  return out;
+}
+
 // ---- readability ----
 const PAIRS = [
   ['text', 'background', 'Text on the background', 4.5],

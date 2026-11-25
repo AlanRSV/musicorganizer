@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TOKENS, KEYS, BUILTINS, BASE, to565, from565, shown, mix, contrast, derive, cleanName, nameProblem,
   fileNameOf, themeFileText, parseThemeFile, readability, FILE_MAX, RETRO_BUILTINS, retroDerive, retroPanel,
-  retroNameProblem, retroFileText, parseRetroFile, retroReadability, to565 as rgb565 } from '../src/themes.js';
+  retroNameProblem, retroFileText, parseRetroFile, retroReadability, to565 as rgb565, pictureColours, themesFromPicture,
+  isDark, hexToRgb } from '../src/themes.js';
 
 test('25 colours, each built-in has all of them', () => {
   assert.equal(TOKENS.length, 25);
@@ -115,4 +116,34 @@ test('Retro: names and the three-colour file, read back as the player reads it',
   const short = parseRetroFile('ink=#000000\n');
   assert.equal(short.colors.glass, shown('#C5D0E2'), 'glass left out: LCD’s');
   assert.equal(short.colors.highlight, '#000000', 'highlight left out: the ink');
+});
+
+// a picture as a canvas gives it: RGBA, here 70 % navy, 20 % orange, 10 % white (and a see-through corner)
+function picture(parts) {
+  const px = [];
+  for (const [rgb, n] of parts) for (let i = 0; i < n; i++) px.push(...rgb, 255);
+  px.push(0, 255, 0, 0);
+  return Uint8ClampedArray.from(px);
+}
+
+test('colours from a picture: its main colours, most common first', () => {
+  const c = pictureColours(picture([[[26, 42, 90], 700], [[255, 136, 0], 200], [[250, 250, 250], 100]]));
+  assert.equal(c.length, 3);
+  assert.deepEqual(c[0].rgb.map(Math.round), [26, 42, 90]);
+  assert.ok(Math.abs(c[0].share - 0.7) < 0.001, 'the see-through pixel is left out');
+  assert.deepEqual(c[1].rgb.map(Math.round), [255, 136, 0]);
+});
+
+test('colours from a picture: readable themes for both Looks', () => {
+  const themes = themesFromPicture(pictureColours(picture([[[26, 42, 90], 700], [[255, 136, 0], 200], [[250, 250, 250], 100]])));
+  assert.deepEqual(themes.map((t) => t.label).slice(0, 2), ['Dark', 'Light']);
+  for (const t of themes) {
+    assert.deepEqual(readability(derive(t.modern)).map((p) => p.label), [], `${t.label} (Modern)`);
+    assert.deepEqual(retroReadability(t.retro), [], `${t.label} (Retro)`);
+  }
+  const [dark, light] = themes;
+  assert.ok(isDark(dark.modern.background) && !isDark(light.modern.background));
+  const [r, g, b] = hexToRgb(dark.modern.accent);
+  assert.ok(r > g && g > b, 'the orange is the accent');
+  assert.deepEqual(themesFromPicture([]), [], 'an empty picture: none');
 });

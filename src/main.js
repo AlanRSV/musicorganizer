@@ -24,7 +24,7 @@ import { SPLASH_W, SPLASH_H, SPLASH_BYTES, SPLASH_DIR, SPLASH_NAME, rgb565ToRgba
 import { TIME_DIR, TIME_NAME, timeFileText } from './playerclock.js';
 import { TOKENS, BUILTINS, THEME_DIR, derive, nameProblem, cleanName, fileNameOf, themeFileText, parseThemeFile,
   readability, shown, RETRO_DIR, RETRO_KEYS, RETRO_BUILTINS, RETRO_FILES_MAX, retroDerive, retroNameProblem,
-  retroFileText, parseRetroFile, retroReadability } from './themes.js';
+  retroFileText, parseRetroFile, retroReadability, pictureColours, themesFromPicture } from './themes.js';
 import { SCREENS, RETRO_SCREENS, PREVIEW_W, PREVIEW_H, drawPreview } from './themepreview.js';
 
 const app = document.getElementById('app');
@@ -2111,6 +2111,60 @@ const themeEd = {
 };
 const PLAYER_FILE_THEMES = 11;   // THEME_MAX (16) less the five built-ins
 
+// ----- colours from a picture (themes.js themesFromPicture): read here, in the browser; nothing is uploaded -----
+const themePic = { name: '', suggestions: [], status: '' };
+
+async function readPicture(file) {
+  const bmp = await createImageBitmap(file);
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;                         // (enough to find its main colours)
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  g.drawImage(bmp, 0, 0, 64, 64);
+  bmp.close?.();
+  return themesFromPicture(pictureColours(g.getImageData(0, 0, 64, 64).data));
+}
+
+// The button and, once a picture is read, its suggestions: each a chip of its colours (`look`: which ones).
+function pictureBlock(prefix, look) {
+  const p = themePic;
+  const dots = (cs) => cs.map((c) => `<span style="display:inline-block;width:14px;height:14px;border-radius:3px;background:${c};border:1px solid #0004"></span>`).join('');
+  return `<div style="display:flex;flex-direction:column;gap:6px">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button type="button" class="btn small" id="${prefix}-pic-btn">Colours from a picture…</button>
+        <input type="file" id="${prefix}-pic" accept="image/*" hidden>
+        ${p.name ? `<span class="faint" style="font-size:12px">${esc(p.name)}</span>` : ''}
+      </div>
+      ${p.suggestions.length ? `<div class="chips">${p.suggestions.map((s, i) => {
+        const cs = look === 'retro' ? [s.retro.glass, s.retro.ink] : [s.modern.background, s.modern.text, s.modern.accent, s.modern.sel_bg];
+        return `<button type="button" class="chip" data-${prefix}-sug="${i}" style="display:inline-flex;gap:6px;align-items:center">${dots(cs)} ${esc(s.label)}</button>`;
+      }).join('')}</div>` : ''}
+      ${p.status ? `<div class="faint" style="font-size:12px">${esc(p.status)}</div>` : ''}
+    </div>`;
+}
+
+// Wires the button and the chips: apply(suggestion) puts one in the editor.
+function setupPicture(prefix, apply) {
+  const btn = document.getElementById(`${prefix}-pic-btn`), inp = document.getElementById(`${prefix}-pic`);
+  if (!btn || !inp) return;
+  btn.addEventListener('click', () => inp.click());
+  inp.addEventListener('change', async () => {
+    const f = inp.files?.[0];
+    if (!f) return;
+    try {
+      themePic.suggestions = await readPicture(f);
+      themePic.name = f.name;
+      themePic.status = themePic.suggestions.length ? 'Pick one; you can still change any colour after.' : 'No colours found in it.';
+      if (themePic.suggestions.length) return apply(themePic.suggestions[0]);
+    } catch (err) {
+      themePic.status = `Couldn’t read that picture: ${err.message}`;
+    }
+    render();
+  });
+  for (const b of document.querySelectorAll(`[data-${prefix}-sug]`)) {
+    b.addEventListener('click', () => apply(themePic.suggestions[+b.getAttribute(`data-${prefix}-sug`)]));
+  }
+}
+
 // The Look switch at the top of the page: Modern and Retro keep separate themes on the player.
 function themeLookChips() {
   const t = themeEd;
@@ -2158,6 +2212,7 @@ function renderThemes() {
             <optgroup label="Built-in">${BUILTINS.map((b) => `<option value="b:${b.name}" ${t.from === b.name ? 'selected' : ''}>${b.name}</option>`).join('')}</optgroup>
             ${t.onPlayer.length ? `<optgroup label="On the player">${t.onPlayer.map((p) => `<option value="p:${esc(p.name)}" ${t.from === p.name ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>` : ''}
           </select></label>
+        ${pictureBlock('th', 'modern')}
         <div class="chips">
           <button type="button" class="chip" data-th-mode="simple" aria-pressed="${t.mode === 'simple'}">Simple</button>
           <button type="button" class="chip" data-th-mode="all" aria-pressed="${t.mode === 'all'}">All colours</button>
@@ -2220,6 +2275,7 @@ function renderRetroThemes() {
             <optgroup label="Built-in">${RETRO_BUILTINS.map((b) => `<option value="b:${b.name}" ${r.from === b.name ? 'selected' : ''}>${b.name}</option>`).join('')}</optgroup>
             ${r.onPlayer.length ? `<optgroup label="On the player">${r.onPlayer.map((p) => `<option value="p:${esc(p.name)}" ${r.from === p.name ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>` : ''}
           </select></label>
+        ${pictureBlock('rt', 'retro')}
         <div>${RETRO_KEYS.map(swatch).join('')}</div>
         <div id="rt-warn" style="font-size:13px"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -2258,6 +2314,12 @@ function setupRetroThemes() {
   };
   const status = (s) => { r.status = s; $('rt-status').textContent = s; };
   draw();
+  setupPicture('rt', (s) => {
+    r.c = { ...s.retro };
+    r.from = '';
+    r.status = '';
+    render();
+  });
 
   if (canSave && r.scannedFor !== state.root) {     // the player's Retro theme files, once per player
     r.scannedFor = state.root;
@@ -2375,6 +2437,14 @@ function setupThemes() {
   };
   const status = (s) => { t.status = s; $('th-status').textContent = s; };
   draw();
+  setupPicture('th', (s) => {
+    t.mode = 'simple';
+    t.base = { ...s.modern };
+    t.colors = derive(t.base);
+    t.from = '';
+    t.status = '';
+    render();
+  });
 
   if (canSave && t.scannedFor !== state.root) {     // the player's theme files, once per player
     t.scannedFor = state.root;
