@@ -43,6 +43,11 @@ The [`nicotine-plugin`](nicotine-plugin/) folder has **Playlist Import**, a Nico
 Chrome or Edge on a desktop computer. Brave needs `brave://flags/#file-system-access-api`
 turned on. Firefox and Safari don't support opening folders.
 
+Phones and tablets: the pages fit the screen. Chrome on Android can open folders too, including
+the Echo Mini plugged in with a USB-C cable or adapter (untested so far, and slow folders with many
+files have been reported). iPhone and iPad browsers can't open folders: there only the theme and
+layout maker works (it needs no player: download the file and copy it over later).
+
 ## Run locally
 
 ```bash

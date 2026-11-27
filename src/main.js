@@ -85,6 +85,8 @@ const covers = new Map(); // album key -> object URL | null
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const supported = 'showDirectoryPicker' in window;
 const isBrave = !!navigator.brave;
+const isPhone = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);   // (iPads say they're Macs)
 
 function toast(msg, ms = 3200) {
   toastEl.textContent = msg;
@@ -215,7 +217,9 @@ function renderConnect() {
         ` : `
           <div class="warn">${isBrave
             ? 'Brave turns this feature off by default. Enable <span class="mono">brave://flags/#file-system-access-api</span>, restart Brave, then reload this page. Or use Chrome or Edge.'
-            : 'This browser can’t open folders. Use Chrome or Edge on a computer.'}</div>`}
+            : isPhone
+              ? 'This browser can’t open the player or a music folder. On Android, use Chrome. On an iPhone or iPad no browser can: use Chrome or Edge on a computer. The theme and layout maker below works here.'
+              : 'This browser can’t open folders. Use Chrome or Edge on a computer.'}</div>`}
         <p class="faint" style="margin:0;font-size:13px">Testing? Point it at a <b>copy</b> of a music folder first.</p>
         <p style="margin:0"><button class="btn" data-action="open-themes">Make a GILB theme (no player needed)</button></p>
       </div>
@@ -1999,7 +2003,7 @@ function renderEditor() {
         <ol class="pl-scroll pl-list" id="pl-list">${rows || '<li class="pl-empty">Drag songs or albums here, or click <b>+</b> next to a song.</li>'}</ol>
       </section>
     </div>
-    <div class="faint" style="font-size:13px">Drag to reorder. Click to select, Shift or Ctrl-click to select several, then drag them together. Delete removes, Alt+↑/↓ moves, Ctrl+Z undoes.</div>`;
+    <div class="faint pl-hint" style="font-size:13px"><span class="pl-hint-mouse">Drag to reorder. Click to select, Shift or Ctrl-click to select several, then drag them together. Delete removes, Alt+↑/↓ moves, Ctrl+Z undoes.</span><span class="pl-hint-touch">Tap <b>+</b> to add a song or <b>+ Album</b> for a whole album. Tap songs in the playlist to select them, then use ↑ ↓ to move them or Remove.</span></div>`;
 }
 
 function addPlaylist(name, text) {
@@ -2127,7 +2131,7 @@ app.addEventListener('click', (e) => {
   if (e.shiftKey && ed.anchor && order.includes(ed.anchor)) {
     const [a, b] = [order.indexOf(ed.anchor), order.indexOf(id)].sort((x, y) => x - y);
     ed.sel = new Set(order.slice(a, b + 1));
-  } else if (e.ctrlKey || e.metaKey) {
+  } else if (e.ctrlKey || e.metaKey || matchMedia('(hover: none)').matches) {   // (touch: a tap adds or drops one)
     if (ed.sel.has(id)) ed.sel.delete(id); else ed.sel.add(id);
     ed.anchor = id;
   } else {
@@ -2223,7 +2227,7 @@ function renderPreview() {
   return `
     <div class="head"><div><h1>Player preview</h1>
       <div class="sub" style="max-width:760px">A recreation of RECHO’s 320×170 screen, based on the screenshots on the RECHO site. It browses this folder the way the player does and plays the real audio, EQ included. It doesn’t run the firmware, so small details may differ.</div>
-      ${state.fw.id === 'rechord' ? `<div class="note" style="max-width:760px;margin-top:10px">This preview imitates <b>RECHO</b>, not GILB: GILB’s screens, menus and Now Playing (with its covers) look different. To see GILB itself, run its simulator (<span class="mono">sim/run-sim.cmd</span> in the GILB repo), which runs the real firmware code.</div>` : ''}</div></div>
+      ${state.fw.id === 'rechord' ? `<div class="note" style="max-width:760px;margin-top:10px"><span>This preview imitates <b>RECHO</b>, not GILB: GILB’s screens, menus and Now Playing (with its covers) look different. To see GILB itself, run its simulator (<span class="mono">sim/run-sim.cmd</span> in the GILB repo), which runs the real firmware code.</span></div>` : ''}</div></div>
     <div class="preview-wrap">
       <div class="pdevice" id="device">
         <div class="rc-bezel"><div class="rc-screen" role="img" aria-label="Player screen"></div></div>
@@ -3595,7 +3599,31 @@ function setupThemes() {
 }
 
 // ---------- after render: events that need elements ----------
+/** Phones: the player preview's 320 x 170 screen scaled down to the width there is. */
+function fitPreviewScreen() {
+  const bz = document.querySelector('.pdevice .rc-bezel');
+  const sc = bz?.querySelector('.rc-screen');
+  if (!sc || window.innerWidth > 760) {
+    if (bz) { bz.style.width = bz.style.height = ''; sc.style.transform = ''; }
+    return;
+  }
+  const room = bz.parentElement.clientWidth - parseFloat(getComputedStyle(bz.parentElement).paddingLeft) * 2;
+  const pad = 12 * 2 + 2;                            // the bezel's padding and border
+  const s = Math.min(1, (room - pad) / 320);
+  bz.style.width = `${Math.floor(320 * s + pad)}px`;
+  bz.style.height = `${Math.ceil(170 * s + pad)}px`;
+  sc.style.transform = s < 1 ? `scale(${s})` : '';
+}
+window.addEventListener('resize', () => fitPreviewScreen());
+
 function afterRender() {
+  // Phones: the sections are one scrolling row; keep the current one in view (sideways only).
+  const nav = document.querySelector('.nav');
+  const cur = nav?.querySelector('[aria-current="page"]');
+  if (cur && nav.scrollWidth > nav.clientWidth) {
+    const left = cur.offsetLeft - nav.offsetLeft;
+    if (left < nav.scrollLeft || left + cur.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = left - 16;
+  }
   setupThemes();
   setupSplash();
   setupPlaylistEditor();
@@ -3630,7 +3658,10 @@ function afterRender() {
     toast(`Set up for ${state.fw.name}.`);
   });
   const device = document.getElementById('device');
-  if (device) mountPlayer(device, { getTracks: () => state.tracks, rootName: state.root?.name || 'Internal' });
+  if (device) {
+    mountPlayer(device, { getTracks: () => state.tracks, rootName: state.root?.name || 'Internal' });
+    fitPreviewScreen();
+  }
 
   // Lazy cover art
   const els = [...document.querySelectorAll('[data-cover]')];
