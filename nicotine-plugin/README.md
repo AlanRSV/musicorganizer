@@ -1,6 +1,6 @@
 # Playlist Import for Nicotine+
 
-A Nicotine+ plugin (version 3.3.0 or newer) that downloads the songs in a playlist file. You can use a CSV exported from Spotify with [Exportify](https://exportify.app/), the **Missing songs (CSV)** file from Echo Library's Playlists page, or a text file with one `Artist - Title` per line.
+A Nicotine+ plugin (version 3.3.0 or newer) that downloads the songs in a playlist file. You can use a CSV exported from Spotify with [Exportify](https://exportify.app/) (or another export with Song or Title and Artist columns), the **Missing songs (CSV)** file from Echo Library's Playlists page, or a text file with one `Artist - Title` per line.
 
 For each song it:
 

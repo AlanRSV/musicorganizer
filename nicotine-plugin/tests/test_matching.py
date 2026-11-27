@@ -25,6 +25,19 @@ class ReadPlaylist(unittest.TestCase):
                                  "album": "Blue Hour", "duration": 201.0}])
         self.assertEqual(search_query(rows[0]), "sample artist harbor")
 
+    def test_song_column_csv(self):
+        # Playlist exports with "#,Song,Artist,..." columns, "mm:ss" lengths and a space after some commas.
+        csv_text = ('#,Song,Artist,BPM,Duration,Album\n'
+                    '1,"Low Tide","Sample Artist C",96,05:26,"Low Tide"\n'
+                    '2, "Harbor, Pts. 1-5 - 2011 Remaster","Sample Artist I",136,13:30,"Blue Hour"\n')
+        rows = read_playlist(csv_text)
+        self.assertEqual(rows, [
+            {"title": "Low Tide", "artists": ["Sample Artist C"], "album": "Low Tide", "duration": 326},
+            {"title": "Harbor, Pts. 1-5 - 2011 Remaster", "artists": ["Sample Artist I"], "album": "Blue Hour",
+             "duration": 810},
+        ])
+        self.assertEqual(search_query(rows[0]), "sample artist c low tide")
+
     def test_plain_list(self):
         rows = read_playlist("Artist One - Song A\nJust Title\n")
         self.assertEqual([(r["artists"], r["title"]) for r in rows], [(["Artist One"], "Song A"), ([], "Just Title")])

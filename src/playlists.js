@@ -68,30 +68,49 @@ function findCol(header, ...names) {
   return -1;
 }
 
+// Column names that hold the song title (Exportify's "Track Name", other exports' "Song" or "Title").
+const TITLE_COLUMNS = ['Track Name', 'Song', 'Song Name', 'Track', 'Title', 'Name'];
+
+/** Milliseconds from "3:25", "1:02:03", milliseconds (inMs, or a large number) or seconds; null if unknown. */
+function durationMs(value, inMs) {
+  const v = value.trim();
+  if (!v) return null;
+  if (v.includes(':')) {
+    const parts = v.split(':').map(Number);
+    if (parts.some((p) => !Number.isInteger(p))) return null;
+    return parts.reduce((s, p) => s * 60 + p, 0) * 1000 || null;
+  }
+  const n = Number(v);
+  if (!Number.isFinite(n) || !n) return null;
+  return inMs || n > 36000 ? n : n * 1000;
+}
+
 /**
- * Turn an Exportify CSV (or a plain "Artist - Title" list, one per line) into
+ * Turn a playlist CSV (Exportify, or any export with a Song/Title and an Artist column)
+ * (or a plain "Artist - Title" list, one per line) into
  * [{ title, artists: [], album, durationMs }].
  */
 export function readPlaylistRows(text) {
   const trimmed = text.trim();
   if (!trimmed) return [];
   const firstLine = trimmed.split(/\r?\n/, 1)[0];
-  const looksCsv = /track name/i.test(firstLine) && firstLine.includes(',');
+  const firstCells = (parseCsv(firstLine)[0] || []).map((h) => h.trim().toLowerCase());
+  const looksCsv = firstCells.length > 1 && TITLE_COLUMNS.some((n) => firstCells.includes(n.toLowerCase()));
   if (looksCsv) {
-    const rows = parseCsv(trimmed);
+    const rows = parseCsv(trimmed).map((r) => r.map((f) => f.trim()));
     const header = rows.shift();
-    const ti = findCol(header, 'Track Name', 'Name', 'Title');
+    const ti = findCol(header, ...TITLE_COLUMNS);
     const ai = findCol(header, 'Artist Name(s)', 'Artist Name', 'Artist Names', 'Artists', 'Artist');
     const ali = findCol(header, 'Album Name', 'Album');
     const di = findCol(header, 'Duration (ms)', 'Track Duration (ms)', 'Duration');
-    if (ti < 0) throw new Error('This CSV has no "Track Name" column.');
+    const inMs = di >= 0 && /ms/i.test(header[di]);
     return rows
       .map((r) => ({
         title: (r[ti] || '').trim(),
         // Exportify separates multiple artists with ";" (older versions use ",").
         artists: ai >= 0 ? (r[ai] || '').split(/\s*[;,]\s*/).map((s) => s.trim()).filter(Boolean) : [],
         album: ali >= 0 ? (r[ali] || '').trim() : '',
-        durationMs: di >= 0 ? Number(r[di]) || null : null,
+        durationMs: di >= 0 ? durationMs(r[di] || '', inMs) : null,
       }))
       .filter((r) => r.title);
   }

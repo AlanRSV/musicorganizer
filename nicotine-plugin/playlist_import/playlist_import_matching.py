@@ -44,8 +44,31 @@ def words(text):
     return set(text.split())
 
 
+TITLE_COLUMNS = ("Track Name", "Song", "Song Name", "Track", "Title", "Name")
+
+
+def parse_duration(value, in_ms):
+    """Seconds from '3:25', '1:02:03', milliseconds (in_ms, or a large number) or seconds; None if unknown."""
+    value = value.strip()
+    if not value:
+        return None
+    try:
+        if ":" in value:
+            seconds = 0
+            for part in value.split(":"):
+                seconds = seconds * 60 + int(part)
+            return seconds or None
+        number = float(value)
+    except ValueError:
+        return None
+    if in_ms or number > 36000:
+        number /= 1000
+    return number or None
+
+
 def read_playlist(text):
-    """Exportify CSV, or plain text with one 'Artist - Title' per line.
+    """A playlist CSV (Exportify, or any export with a Song/Title column and an Artist column),
+    or plain text with one 'Artist - Title' per line.
 
     Returns a list of dicts: title, artists (list), album, duration (seconds or None).
     """
@@ -53,8 +76,9 @@ def read_playlist(text):
     if not text:
         return []
     first = text.splitlines()[0]
-    if "," in first and re.search(r"track name", first, re.I):
-        rows = list(csv.reader(io.StringIO(text)))
+    first_cells = [h.strip().lower() for h in next(csv.reader([first]), [])]
+    if len(first_cells) > 1 and any(name.lower() in first_cells for name in TITLE_COLUMNS):
+        rows = list(csv.reader(io.StringIO(text), skipinitialspace=True))
         header = [h.strip().lower() for h in rows[0]]
 
         def col(*names):
@@ -63,22 +87,18 @@ def read_playlist(text):
                     return header.index(name.lower())
             return -1
 
-        ti = col("Track Name", "Name", "Title")
+        ti = col(*TITLE_COLUMNS)
         ai = col("Artist Name(s)", "Artist Name", "Artist Names", "Artists", "Artist")
         bi = col("Album Name", "Album")
         di = col("Duration (ms)", "Track Duration (ms)", "Duration")
-        if ti < 0:
-            raise ValueError('This CSV has no "Track Name" column.')
+        in_ms = di >= 0 and "ms" in header[di]
         out = []
         for row in rows[1:]:
             get = lambda i: row[i].strip() if 0 <= i < len(row) else ""  # noqa: E731
             title = get(ti)
             if not title:
                 continue
-            try:
-                duration = int(float(get(di))) / 1000 if get(di) else None
-            except ValueError:
-                duration = None
+            duration = parse_duration(get(di), in_ms)
             out.append({
                 "title": title,
                 "artists": [a.strip() for a in re.split(r"\s*[;,]\s*", get(ai)) if a.strip()],

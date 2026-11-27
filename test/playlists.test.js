@@ -16,6 +16,16 @@ test('readPlaylistRows reads an Exportify CSV', () => {
   assert.deepEqual(rows[1], { title: 'Harbor (feat. Someone)', artists: ['Sample Artist I', 'Someone'], album: 'Blue Hour', durationMs: 201000 });
 });
 
+test('readPlaylistRows reads a CSV with a Song column and mm:ss lengths', () => {
+  const csv = '#,Song,Artist,BPM,Duration,Album\n'
+    + '1,"Low Tide","Sample Artist C",96,05:26,"Low Tide"\n'
+    + '2, "Harbor, Pts. 1-5 - 2011 Remaster","Sample Artist I",136,13:30,"Blue Hour"\n';
+  assert.deepEqual(readPlaylistRows(csv), [
+    { title: 'Low Tide', artists: ['Sample Artist C'], album: 'Low Tide', durationMs: 326000 },
+    { title: 'Harbor, Pts. 1-5 - 2011 Remaster', artists: ['Sample Artist I'], album: 'Blue Hour', durationMs: 810000 },
+  ]);
+});
+
 test('readPlaylistRows reads a pasted "Artist - Title" list', () => {
   const rows = readPlaylistRows('Sample Artist B - Opening\nJust A Title\n');
   assert.deepEqual(rows.map((r) => [r.artists[0], r.title]), [['Sample Artist B', 'Opening'], [undefined, 'Just A Title']]);
