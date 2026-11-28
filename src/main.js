@@ -11,7 +11,7 @@ import { readAll, readTrack, loadCover } from './scan.js';
 import { readPlaylistRows, playlistFileName, rewriteM3u, missingCsv, RECHORD_LISTS } from './playlists.js';
 import { newId, parseM3u, listTitle, resolveEntries, entryLabel, buildListText, limitsFor, checkList, insertAt, moveIds,
   nudgeIds, removeIds, followMoves, History, searchWords, trackMatches } from './plbuild.js';
-import { coverPlan, COVER_NAME, COVER_FILE, COVER_MAX } from './covers.js';
+import { coverPlan, COVER_NAME, COVER_HI_NAME, COVER_FILE, COVER_MAX } from './covers.js';
 import { makeCovers, applyCoverPlan, prepareCover, setAlbumCover, folderImageUrl, albumHasCover } from './coverart.js';
 import { searchAlbums, downloadCover, coverUrls, rankMatches } from './coversearch.js';
 import { mountPlayer, playerDebug } from './player.js';
@@ -56,7 +56,7 @@ const state = {
   issueFilter: 'all',
   pattern: localStorage.getItem('echo.pattern') || PRESETS[0].pattern,
   fw: firmwareOf(localStorage.getItem('echo.firmware')),   // which player firmware the folder is for
-  coverDirs: new Set(),      // folders holding a GILB cover56.rgb
+  coverDirs: new Set(),      // folders holding GILB's covers (cover112.rgb)
   keepCovers: true,          // Organize: covers follow their albums (GILB)
   moveUnsupported: true,
   cleanEmpty: true,
@@ -416,7 +416,7 @@ function openCoverDialog(album) {
         <span>Embed in the tracks' tags (${writable.length} of ${album.tracks.length} file${album.tracks.length === 1 ? '' : 's'}, about ${mb.toFixed(0)} MB rewritten)${writable.length < album.tracks.length ? `<br><span class="faint" style="font-size:13px">Only FLAC, WAV and MP3 tags can be written here; the others keep their art.</span>` : ''}</span></label>
       <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" id="cv-folder" checked>
         <span>Save <span class="mono">${COVER_FILE}</span> in the album's folder${dirs.length > 1 ? `s (${dirs.length})` : ''}<br><span class="faint" style="font-size:13px">Replaces an existing ${COVER_FILE}; other image files are left as they are.</span></span></label>
-      ${rechord ? `<div class="faint" style="font-size:13px">GILB's Now Playing cover (<span class="mono">${COVER_NAME}</span>) is remade too.</div>` : ''}
+      ${rechord ? `<div class="faint" style="font-size:13px">GILB's Now Playing covers (<span class="mono">${COVER_HI_NAME}</span>, <span class="mono">${COVER_NAME}</span>) are remade too.</div>` : ''}
       <div class="progress" id="cv-progress" hidden><div></div></div>
       <div class="faint" id="cv-status" style="font-size:13px;min-height:1em"></div>
       <div class="actions">
@@ -582,7 +582,7 @@ function openBatchCoverDialog() {
         <span>Embed in the tracks' tags (FLAC, WAV and MP3; the audio isn't touched)</span></label>
       <label style="flex-direction:row;align-items:flex-start;gap:8px;font-weight:500"><input type="checkbox" id="bc-folder" checked>
         <span>Save <span class="mono">${COVER_FILE}</span> in each album's folder</span></label>
-      ${rechord ? `<div class="faint" style="font-size:13px">GILB's Now Playing covers (<span class="mono">${COVER_NAME}</span>) are made too.</div>` : ''}
+      ${rechord ? `<div class="faint" style="font-size:13px">GILB's Now Playing covers (<span class="mono">${COVER_HI_NAME}</span>, <span class="mono">${COVER_NAME}</span>) are made too.</div>` : ''}
       <div class="actions">
         <button type="button" class="btn" id="bc-cancel">Cancel</button>
         <button type="button" class="btn primary" id="bc-save" disabled>Save covers</button>
@@ -2267,7 +2267,7 @@ function coversCard() {
   return `
     <div class="card" style="display:flex;flex-direction:column;gap:12px">
       <h2>Now Playing covers</h2>
-      <div class="muted" style="font-size:14px;max-width:760px">GILB shows an album’s cover on Now Playing from a small <span class="mono">${COVER_NAME}</span> file in the album’s folder (56×56, made here from the folder’s cover image or the tracks’ embedded art). Albums without one show their initials.</div>
+      <div class="muted" style="font-size:14px;max-width:760px">GILB shows an album’s cover on Now Playing from small files in the album’s folder: <span class="mono">${COVER_HI_NAME}</span> (112×112, sharp on Now Playing) and <span class="mono">${COVER_NAME}</span> (56×56, for the album grid and older firmware), made here from the folder’s cover image or the tracks’ embedded art. An album with only the older 56×56 file counts as missing: “Make missing covers” adds the sharp one. Albums without covers show their initials.</div>
       <div><b>${have} of ${dirs.length}</b> album folders have a cover.</div>
       <div class="tools">
         <button class="btn primary" data-action="covers-missing" ${state.busy || have === dirs.length ? 'disabled' : ''}>Make missing covers</button>

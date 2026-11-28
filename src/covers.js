@@ -1,15 +1,20 @@
-// Pure logic for ReChord's Now Playing covers: the cover56.rgb format and how covers follow albums
+// Pure logic for GILB's Now Playing covers: the cover56.rgb / cover112.rgb format and how covers follow albums
 // when Organize moves them. No DOM, no file handles: tested in test/covers.test.js. The drawing and
 // the file writes are in coverart.js.
 
 /**
- * ReChord reads `cover56.rgb` from the playing track's folder (ReChord firmware/ui/screens.c):
- * 56 x 56 RGB565 little-endian, rows top down, exactly 6,272 bytes, no header, drawn at 2x.
- * Same format as ReChord's tools/make_covers.py.
+ * GILB reads its covers from the playing track's folder (GILB firmware/ui/screens.c, ui/layout.c):
+ * RGB565 little-endian, rows top down, no header. `cover112.rgb` (112 x 112, 25,088 bytes) is Now
+ * Playing's, pixel for pixel; `cover56.rgb` (56 x 56, 6,272 bytes) is the album grid's, and older
+ * firmware's (drawn at 2x). Both are made together. Same format as GILB's tools/make_covers.py.
  */
 export const COVER_NAME = 'cover56.rgb';
 export const COVER_SIZE = 56;
 export const COVER_BYTES = COVER_SIZE * COVER_SIZE * 2;
+export const COVER_HI_NAME = 'cover112.rgb';
+export const COVER_HI_SIZE = 112;
+/** Every GILB cover file, with its size (px a side). */
+export const COVER_FILES = [{ name: COVER_NAME, size: COVER_SIZE }, { name: COVER_HI_NAME, size: COVER_HI_SIZE }];
 
 /** Image files used as the cover before any embedded picture (lower-case; any case on disk). */
 export const IMAGE_NAMES = ['cover', 'folder', 'front', 'album'].flatMap((b) => ['.jpg', '.jpeg', '.png'].map((e) => b + e));
@@ -52,7 +57,7 @@ const dirOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 
 /**
  * What happens to covers when `plan` ([{ from, to }], paths from the root) moves the audio `tracks`.
- * `coverDirs`: folders that hold a cover56.rgb now.
+ * `coverDirs`: folders that hold GILB's covers now.
  *   follow: [{ from, to }]  a folder's audio all went to one other folder: its cover goes along
  *   remove: [dir]           a folder keeps no audio, and its cover has nowhere to go (split album,
  *                           or the target already has one): the cover would be an orphan

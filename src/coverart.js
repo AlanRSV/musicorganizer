@@ -1,8 +1,8 @@
-// Making ReChord's cover56.rgb files in the browser: find an album's picture, draw it at 56 x 56,
-// write it next to the tracks. The format and the planning are in covers.js.
+// Making GILB's cover files in the browser: find an album's picture, draw it at 56 x 56 and
+// 112 x 112, write them next to the tracks. The format and the planning are in covers.js.
 
 import { parseBlob, selectCover, updateBuffer } from 'music-metadata';
-import { COVER_NAME, COVER_SIZE, COVER_BYTES, COVER_MAX, COVER_FILE, IMAGE_NAMES, packRgb565, squareCrop, fitWithin } from './covers.js';
+import { COVER_FILES, COVER_SIZE, COVER_MAX, COVER_FILE, IMAGE_NAMES, packRgb565, squareCrop, fitWithin } from './covers.js';
 import { getDir, writeFileData } from './fsops.js';
 
 /** Draw `img` (a region sx, sy, sw, sh of it) at w x h, halving first for a clean downscale. */
@@ -78,7 +78,7 @@ export async function setAlbumCover(root, tracks, cover, { embed, folderFile, re
       const d = await getDir(root, dir);
       if (folderFile) await writeFileData(await d.getFileHandle(COVER_FILE, { create: true }), cover.blob);
       if (rechord) {
-        await writeFileData(await d.getFileHandle(COVER_NAME, { create: true }), await renderCover(cover.blob));
+        await writeCovers(d, cover.blob);
         existing.add(dir);
       }
       res.folders++;
@@ -145,29 +145,37 @@ export async function coverSource(dirHandle, tracksInDir) {
   return null;
 }
 
-/** A picture as cover56.rgb bytes: centred square, scaled down in halving steps (a clean average). */
-export async function renderCover(blob) {
+/** A picture as size x size RGB565 bytes (cover56.rgb, cover112.rgb): centred square, scaled down in
+ * halving steps (a clean average). */
+export async function renderCover(blob, size = COVER_SIZE) {
   const bmp = await createImageBitmap(blob);
   try {
     const { sx, sy, s } = squareCrop(bmp.width, bmp.height);
     let cur = { img: bmp, x: sx, y: sy, s };
-    while (cur.s > COVER_SIZE * 2) {
-      const n = Math.max(COVER_SIZE, Math.round(cur.s / 2));
+    while (cur.s > size * 2) {
+      const n = Math.max(size, Math.round(cur.s / 2));
       const c = new OffscreenCanvas(n, n);
       const g = c.getContext('2d');
       g.imageSmoothingQuality = 'high';
       g.drawImage(cur.img, cur.x, cur.y, cur.s, cur.s, 0, 0, n, n);
       cur = { img: c, x: 0, y: 0, s: n };
     }
-    const c = new OffscreenCanvas(COVER_SIZE, COVER_SIZE);
+    const c = new OffscreenCanvas(size, size);
     const g = c.getContext('2d');
     g.imageSmoothingQuality = 'high';
-    g.drawImage(cur.img, cur.x, cur.y, cur.s, cur.s, 0, 0, COVER_SIZE, COVER_SIZE);
-    const px = packRgb565(g.getImageData(0, 0, COVER_SIZE, COVER_SIZE).data);
-    if (px.length !== COVER_BYTES) throw new Error('cover size');
+    g.drawImage(cur.img, cur.x, cur.y, cur.s, cur.s, 0, 0, size, size);
+    const px = packRgb565(g.getImageData(0, 0, size, size).data);
+    if (px.length !== size * size * 2) throw new Error('cover size');
     return px;
   } finally {
     bmp.close();
+  }
+}
+
+/** Write every GILB cover file (cover56.rgb, cover112.rgb) of `blob` into the folder `dirHandle`. */
+async function writeCovers(dirHandle, blob) {
+  for (const f of COVER_FILES) {
+    await writeFileData(await dirHandle.getFileHandle(f.name, { create: true }), await renderCover(blob, f.size));
   }
 }
 
@@ -191,8 +199,7 @@ export async function makeCovers(root, tracks, dirs, { existing = new Set(), for
       const handle = await getDir(root, dir);
       const src = await coverSource(handle, byDir.get(dir) || []);
       if (!src) { res.none.push(dir); continue; }
-      const px = await renderCover(src.blob);
-      await writeFileData(await handle.getFileHandle(COVER_NAME, { create: true }), px);
+      await writeCovers(handle, src.blob);
       existing.add(dir);
       res.made++;
     } catch (e) {
@@ -213,15 +220,26 @@ export async function applyCoverPlan(root, { follow, remove }, existing) {
   const carried = [];
   for (const f of follow) {
     try {
-      const h = await (await getDir(root, f.from)).getFileHandle(COVER_NAME);
-      carried.push({ from: f.from, to: f.to, data: new Uint8Array(await (await h.getFile()).arrayBuffer()) });
+      const d = await getDir(root, f.from), files = [];
+      for (const { name } of COVER_FILES) {
+        let h;
+        try { h = await d.getFileHandle(name); } catch { continue; }   // (an older folder: cover56.rgb only)
+        files.push({ name, data: new Uint8Array(await (await h.getFile()).arrayBuffer()) });
+      }
+      if (!files.length) throw new Error('no cover file');
+      carried.push({ from: f.from, to: f.to, files });
     } catch (e) {
       res.failed.push({ dir: f.from, error: e.message || String(e) });   // (not read: left where it is)
     }
   }
   const drop = async (dir) => {
-    await (await getDir(root, dir)).removeEntry(COVER_NAME);
+    const d = await getDir(root, dir);
+    let gone = 0;
+    for (const { name } of COVER_FILES) {
+      try { await d.removeEntry(name); gone++; } catch { /* not there */ }
+    }
     existing.delete(dir);
+    if (!gone) throw new Error('no cover file');
   };
   for (const c of carried) {
     try { await drop(c.from); } catch { /* already gone */ }
@@ -231,7 +249,8 @@ export async function applyCoverPlan(root, { follow, remove }, existing) {
   }
   for (const c of carried) {
     try {
-      await writeFileData(await (await getDir(root, c.to, true)).getFileHandle(COVER_NAME, { create: true }), c.data);
+      const d = await getDir(root, c.to, true);
+      for (const f of c.files) await writeFileData(await d.getFileHandle(f.name, { create: true }), f.data);
       existing.add(c.to);
       res.followed++;
     } catch (e) {

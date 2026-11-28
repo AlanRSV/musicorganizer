@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FIRMWARES, firmwareOf, planMoves, detectIssues, isAudio, groupAlbums } from '../src/rules.js';
 import { playlistFileName, buildPlaylist, playlistFor, buildM3u, rewriteM3u, RECHORD_LISTS } from '../src/playlists.js';
-import { packRgb565, squareCrop, coverPlan, fitWithin, COVER_BYTES, COVER_FILE, IMAGE_NAMES } from '../src/covers.js';
+import { packRgb565, squareCrop, coverPlan, fitWithin, COVER_BYTES, COVER_FILE, COVER_FILES, COVER_HI_NAME, IMAGE_NAMES } from '../src/covers.js';
 import { luceneEscape, cleanAlbum, searchQuery, parseGroups, coverUrls, normName, rankMatches } from '../src/coversearch.js';
 import { detectNaming, findLeftovers } from '../src/naming.js';
 import { parseReleases, parseRecordingReleases, parseRelease, matchTracks, tagChanges, patchFor, normTitle, isCompilationSingle } from '../src/tagcheck.js';
@@ -130,8 +130,10 @@ test('rewriteM3u leaves a playlist with nothing moved byte-identical', () => {
 
 // ---- covers ----
 
-test('cover56.rgb is 56 x 56 RGB565 little-endian', () => {
+test('GILB covers: cover56.rgb and cover112.rgb, RGB565 little-endian', () => {
   assert.equal(COVER_BYTES, 6272);
+  assert.deepEqual(COVER_FILES, [{ name: 'cover56.rgb', size: 56 }, { name: 'cover112.rgb', size: 112 }]);
+  assert.equal(COVER_HI_NAME, 'cover112.rgb');
   const px = packRgb565(new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]));
   assert.deepEqual([...px], [0x00, 0xF8, 0xE0, 0x07, 0x1F, 0x00, 0xFF, 0xFF]);   // red, green, blue, white
 });

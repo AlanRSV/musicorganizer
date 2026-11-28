@@ -1,13 +1,14 @@
 // File System Access helpers: walking folders, moving files, reading/writing text.
 
 import { isAudio } from './rules.js';
-import { COVER_NAME } from './covers.js';
+import { COVER_HI_NAME } from './covers.js';
 
 const SKIP_DIRS = new Set(['System Volume Information', '$RECYCLE.BIN', '.Trashes', '.Spotlight-V100', '.fseventsd']);
 
 /**
  * Recursively list audio files: [{ path, name, dir, handle, parent }]. The array also carries
- * `coverDirs`: the folders holding a ReChord cover56.rgb, and `dirs`: every folder walked, as
+ * `coverDirs`: the folders holding GILB's covers (cover112.rgb: a folder with only the older
+ * cover56.rgb counts as without, so "Make missing covers" brings it up to date), and `dirs`: every folder walked, as
  * dir -> { audio: audio files in it, files: names of its other files }.
  */
 export async function walk(root, onProgress) {
@@ -28,7 +29,7 @@ export async function walk(root, onProgress) {
         if (onProgress && out.length % 25 === 0) onProgress(out.length);
       } else {
         here.files.push(name);
-        if (name.toLowerCase() === COVER_NAME) out.coverDirs.add(prefix);
+        if (name.toLowerCase() === COVER_HI_NAME) out.coverDirs.add(prefix);
       }
     }
   }
