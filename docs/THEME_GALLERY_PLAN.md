@@ -137,6 +137,11 @@ the right folder.
 - **Repo:** a new public repo, **AlanRSV/gilbs-land**. Site title "GILB's Land".
 - **Hosting:** one Railway service, like the other two. It serves the built site and the upload API.
   A Railway volume holds the uploads. Railway gives it a `*.up.railway.app` address.
+- **Made 2026-11-30:** the repo https://github.com/AlanRSV/gilbs-land (public, MIT, a README only), and
+  the Railway project `gilbs-land` (id f77314c4-ea98-4f19-ab60-4f8894ca74a7) with an empty service
+  `gilbs-land` (id 812bf596-7b39-4e8c-8338-a4aa82d69428) at https://gilbs-land-production.up.railway.app.
+  The repo is not connected to the service yet: connect it once phase 1 has a site to serve. The
+  volume is added in phase 5.
 - **Stack:** Vite for the browser side (as Echo Library), and a dependency-free Node server (as
   `ReChord/site/server.js`): `node:http`, `node:crypto`, `fetch`. No framework, no database server.
 
