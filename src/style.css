@@ -291,3 +291,6 @@ details.card summary { cursor: pointer; }
 @media (max-width: 760px) { .pl-pane { height: 420px; } .pl-name { font-size: 20px; } }
 /* iPhones zoom into any text box smaller than 16 px when it's tapped. */
 @media (max-width: 760px) { input.input, select.input, textarea.input, .search input { font-size: 16px; } }
+.linkbtn { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.linkbtn:hover { color: #f7b765; }
+.pl-only { padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); background: #2a2114; }

@@ -1886,6 +1886,14 @@ function renderLibraryPane(inList) {
   return albums.join('') + (more ? '<div class="faint" style="padding:12px;font-size:13px">More songs match. Type more words to narrow the search.</div>' : '');
 }
 
+/** The playlist rows on screen, in order (all of them, or the ones a filter shows). */
+const plVisibleIds = () => [...document.querySelectorAll('#pl-list .pl-row[data-ent]')].map((r) => r.dataset.ent);
+
+/** Is this row one of those a "Show only these" filter keeps? */
+function plShown(only, r) {
+  return only === 'missing' ? r.status === 'missing' : r.status === 'absent' || r.status === 'kept';
+}
+
 function renderEditor() {
   const ed = state.ed;
   const { name, entries } = ed.hist.now;
@@ -1908,6 +1916,11 @@ function renderEditor() {
   const counts = { missing: 0, absent: 0, kept: 0, likely: 0 };
   res.forEach((r) => { if (r.status in counts) counts[r.status]++; });
   const sel = ed.sel;
+  // "Show only these": the playlist pane narrowed to the songs a note is about.
+  if (ed.only && !res.some((r) => plShown(ed.only, r))) ed.only = null;
+  const onlyBtn = (kind) => (ed.only === kind
+    ? ' <button class="linkbtn" data-pl-only="all">Show all</button>'
+    : ' <button class="linkbtn" data-pl-only="' + kind + '">Show only these</button>');
 
   const meter = (n, max, label) => {
     const pct = Math.min(100, (n / max) * 100);
@@ -1920,8 +1933,8 @@ function renderEditor() {
   if (chk.tooLong.size) warns.push(`<span style="color:var(--bad)">${chk.tooLong.size} song${chk.tooLong.size === 1 ? ' has' : 's have'} a path longer than ${RECHORD_LISTS.maxLineBytes} bytes; the player can’t play ${chk.tooLong.size === 1 ? 'it' : 'them'} from a playlist, so ${chk.tooLong.size === 1 ? 'it’s' : 'they’re'} left out. Shorter folder or file names fix it.</span>`);
   if (gilb && listsUsed > RECHORD_LISTS.maxLists) warns.push(`<span style="color:var(--bad)">The player already has ${files.length} lists; it shows only ${RECHORD_LISTS.maxLists}, so this one may not show.</span>`);
   if (gilb && !ed.file && fileName !== fullName) warns.push(`File name shortened to <span class="mono">${esc(fileName)}</span> to fit the player (under 32 bytes). The player still shows the full name.`);
-  if (counts.missing) warns.push(`${counts.missing} song${counts.missing === 1 ? ' isn’t' : 's aren’t'} in this folder (greyed out). ${counts.missing === 1 ? 'It’s' : 'They’re'} left out when saving and kept in the draft.`);
-  if (counts.absent + counts.kept) warns.push(`${counts.absent + counts.kept} song${counts.absent + counts.kept === 1 ? ' isn’t' : 's aren’t'} in this folder (the SD card, or files that were removed). ${counts.absent + counts.kept === 1 ? 'It’s' : 'They’re'} kept in the list as written.`);
+  if (counts.missing) warns.push(`${counts.missing} song${counts.missing === 1 ? ' isn’t' : 's aren’t'} in this folder (greyed out). ${counts.missing === 1 ? 'It’s' : 'They’re'} left out when saving and kept in the draft.${onlyBtn('missing')}`);
+  if (counts.absent + counts.kept) warns.push(`${counts.absent + counts.kept} song${counts.absent + counts.kept === 1 ? ' isn’t' : 's aren’t'} in this folder (the SD card, or files that were removed). ${counts.absent + counts.kept === 1 ? 'It’s' : 'They’re'} kept in the list as written.${onlyBtn('elsewhere')}`);
 
   const FLAG = {
     missing: ['Missing', 'var(--bad)', 'Not in this folder: left out when saving'],
@@ -1930,6 +1943,7 @@ function renderEditor() {
     likely: ['Probably', 'var(--accent)', 'The title matches but the artist name differs'],
   };
   const rows = res.map((r, i) => {
+    if (ed.only && !plShown(ed.only, r)) return '';
     const l = entryLabel(r);
     const e = r.entry;
     const long = chk.tooLong.has(e.id);
@@ -1985,6 +1999,8 @@ function renderEditor() {
       </section>
       <section class="pl-pane" aria-label="The playlist">
         <div class="pl-pane-head"><b>Playlist</b><span class="grow"></span>${selTools}</div>
+        ${ed.only ? `<div class="pl-only">Showing only the ${res.filter((r) => plShown(ed.only, r)).length} songs ${ed.only === 'missing' ? 'missing from this folder' : 'not in this folder'}.
+          <button class="linkbtn" data-action="pl-select-shown">Select them all</button> <button class="linkbtn" data-pl-only="all">Show all</button></div>` : ''}
         <ol class="pl-scroll pl-list" id="pl-list">${rows || '<li class="pl-empty">Drag songs or albums here, or click <b>+</b> next to a song.</li>'}</ol>
       </section>
     </div>
@@ -2112,7 +2128,7 @@ app.addEventListener('click', (e) => {
   if (!row) return;
   const ed = state.ed;
   const id = row.dataset.ent;
-  const order = edNow().entries.map((x) => x.id);
+  const order = plVisibleIds();   // (the rows shown: a "Show only these" filter hides the rest)
   if (e.shiftKey && ed.anchor && order.includes(ed.anchor)) {
     const [a, b] = [order.indexOf(ed.anchor), order.indexOf(id)].sort((x, y) => x - y);
     ed.sel = new Set(order.slice(a, b + 1));
@@ -2139,7 +2155,7 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (ctrl && k === 'z') { e.preventDefault(); return undoEdit(e.shiftKey); }
   if (ctrl && k === 'y') { e.preventDefault(); return undoEdit(true); }
-  if (ctrl && k === 'a') { e.preventDefault(); state.ed.sel = new Set(edNow().entries.map((x) => x.id)); return rerenderKeepScroll(); }
+  if (ctrl && k === 'a') { e.preventDefault(); state.ed.sel = new Set(plVisibleIds()); return rerenderKeepScroll(); }
   if (!state.ed.sel.size) return;
   if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); return removeSelected(); }
   if (e.key === 'Escape') { state.ed.sel = new Set(); return rerenderKeepScroll(); }
@@ -2177,6 +2193,19 @@ function playlistClick(d) {
   if (d.action === 'pl-missing') {
     const miss = resolveEntries(edNow().entries, libTracks()).filter((r) => r.status === 'missing').map((r) => ({ status: 'missing', row: r.entry.row }));
     downloadText(`${sanitizeSegment(edNow().name, 'playlist')} - missing.csv`, missingCsv(miss), 'text/csv');
+    return true;
+  }
+  if (d.plOnly) {
+    state.ed.only = d.plOnly === 'all' ? null : d.plOnly;
+    rerenderKeepScroll();
+    const list = document.getElementById('pl-list');
+    if (list) list.scrollTop = 0;
+    document.querySelector('.pl-edit')?.scrollIntoView({ block: 'nearest' });
+    return true;
+  }
+  if (d.action === 'pl-select-shown') {
+    state.ed.sel = new Set(plVisibleIds());
+    rerenderKeepScroll();
     return true;
   }
   if (d.plRemove) { removeSelected([d.plRemove]); return true; }
