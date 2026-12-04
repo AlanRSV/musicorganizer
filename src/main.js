@@ -82,12 +82,27 @@ const isBrave = !!navigator.brave;
 const isPhone = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);   // (iPads say they're Macs)
 
-function toast(msg, ms = 3200) {
+/** A short message at the bottom. `action` ({ label, run }) adds a button, such as Undo. */
+function toast(msg, ms = 3200, action = null) {
   toastEl.textContent = msg;
+  if (action) {
+    const b = document.createElement('button');
+    b.className = 'linkbtn';
+    b.textContent = action.label;
+    b.addEventListener('click', () => { toastEl.classList.remove('show'); action.run(); });
+    toastEl.append(' ', b);
+  }
+  toastEl.classList.toggle('has-action', !!action);
+  toastEl.classList.remove('show');
+  void toastEl.offsetWidth;   // restart the slide-up
   toastEl.classList.add('show');
+  toast.ms = ms;
   clearTimeout(toast.t);
   toast.t = setTimeout(() => toastEl.classList.remove('show'), ms);
 }
+toastEl.addEventListener('mouseenter', () => clearTimeout(toast.t));
+toastEl.addEventListener('mouseleave', () => { toast.t = setTimeout(() => toastEl.classList.remove('show'), 2000); });
+toastEl.addEventListener('focusin', () => clearTimeout(toast.t));
 
 function hue(str) {
   let h = 0;
@@ -97,7 +112,39 @@ function hue(str) {
 const tileBg = (key) => `hsl(${hue(key)} 28% 32%)`;
 const initials = (s) => s.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '♪';
 
-const ICON_MUSIC = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#121316" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
+const ICON_MUSIC = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
+/** Line icons (Lucide-style), drawn in the text colour. */
+const ICON_PATHS = {
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  usb: '<rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 7h4M10 11h4"/>',
+  drive: '<rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 12h.01M11 12h.01"/>',
+  sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  albums: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  playlists: '<path d="M3 6h12M3 12h12M3 18h8"/><path d="M17 18V9l4-1"/><circle cx="15" cy="18" r="2"/>',
+  preview: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h8M6 13h5"/>',
+  organize: '<path d="M3 6a2 2 0 0 1 2-2h3l2 2h9a2 2 0 0 1 2 2v2H3z"/><path d="M3 10h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 15h6"/>',
+  health: '<path d="M3 12h4l2-6 4 12 2-6h6"/>',
+  settings: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  themes: '<circle cx="12" cy="12" r="9"/><circle cx="8" cy="10" r="1.2"/><circle cx="12" cy="7.5" r="1.2"/><circle cx="16" cy="10" r="1.2"/><path d="M12 21a3 3 0 0 1 0-6h2"/>',
+  rescan: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
+  change: '<path d="M7 4L3 8l4 4"/><path d="M3 8h14M17 20l4-4-4-4"/><path d="M21 16H7"/>',
+  external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+};
+const icon = (name, size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
+
+/** The three accents. The choice is kept in this browser; index.html sets it before the page draws. */
+const ACCENTS = [['red', 'Red'], ['green', 'Green'], ['white', 'White']];
+const swatches = () => {
+  const cur = document.documentElement.dataset.accent || 'red';
+  return `<div class="swatches" role="group" aria-label="Accent colour">${ACCENTS.map(([id, name]) =>
+    `<button class="swatch" data-accent-set="${id}" aria-pressed="${cur === id}" title="${name} accent" aria-label="${name} accent"></button>`).join('')}</div>`;
+};
+function setAccent(id) {
+  document.documentElement.dataset.accent = id;
+  try { localStorage.setItem('echo.accent', id); } catch { /* private window: fine */ }
+  document.querySelectorAll('[data-accent-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.accentSet === id)));
+}
 
 // ---------- data ----------
 function recompute() {
@@ -189,44 +236,73 @@ function render() {
 }
 
 function renderConnect() {
+  const blocked = isBrave
+    ? 'Brave turns this feature off by default. Enable <span class="mono">brave://flags/#file-system-access-api</span>, restart Brave, then reload this page. Or use Chrome or Edge.'
+    : isPhone
+      ? 'This browser can’t open the player or a music folder. On Android, use Chrome. On an iPhone or iPad no browser can: use Chrome or Edge on a computer.'
+      : 'This browser can’t open folders. Use Chrome or Edge on a computer, or Chrome on Android.';
   app.innerHTML = `
   <div class="connect">
-    <header class="topbar"><div class="brand"><span class="logo">${ICON_MUSIC}</span>Echo Library</div></header>
-    <main class="hero">
-      <div class="hero-copy">
-        <p class="eyebrow">For Snowsky Echo Mini · GILB or RECHO firmware</p>
-        <h1>See your whole library. Then tidy it in minutes.</h1>
-        <p class="lead">Open your player (or any music folder) and get albums, tags and folders laid out visually. Files are read on this computer and never uploaded.</p>
-        ${supported ? `
-          <div class="tools"><button class="btn primary" data-action="pick">Open Echo Mini or a music folder</button></div>
-        ` : `
-          <div class="warn">${isBrave
-            ? 'Brave turns this feature off by default. Enable <span class="mono">brave://flags/#file-system-access-api</span>, restart Brave, then reload this page. Or use Chrome or Edge.'
-            : isPhone
-              ? 'This browser can’t open the player or a music folder. On Android, use Chrome. On an iPhone or iPad no browser can: use Chrome or Edge on a computer. GILB themes and layouts: GILB’s Land, linked below.'
-              : 'This browser can’t open folders. Use Chrome or Edge on a computer.'}</div>`}
-        <p class="faint" style="margin:0;font-size:13px">Testing? Point it at a <b>copy</b> of a music folder first.</p>
-        <p style="margin:0"><a class="btn" href="${GILBS_LAND}" target="_blank" rel="noopener" style="text-decoration:none">Make a GILB theme at GILB’s Land ↗</a></p>
+    <header class="topbar">
+      <div class="brand"><span class="logo">${ICON_MUSIC}</span><span class="wordmark">Echo Library</span></div>
+      <div class="topbar-r">
+        <span class="label">Accent</span>${swatches()}
+        <a class="toplink" href="${GILBS_LAND}" target="_blank" rel="noopener">GILB’s Land ${icon('external', 14)}</a>
       </div>
-      <div class="card" style="flex:1 1 360px;max-width:420px;display:flex;flex-direction:column;gap:18px">
-        <h2>How it works</h2>
-        <ol class="steps">
-          <li><span class="n">1</span><span>Connect the Echo Mini by USB in <b>Disk</b> mode. Or skip this and use a folder on your PC.</span></li>
-          <li><span class="n">2</span><span>Click <b>Open</b> and pick the drive or folder.</span></li>
-          <li><span class="n">3</span><span>Browse, fix tags, and organize. Nothing changes until you press Apply or Save.</span></li>
+    </header>
+    <div class="land">
+      <main class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">For the Snowsky Echo Mini · GILB &amp; RECHO firmware</p>
+          <h1>Your Echo Mini library, <em>tuned up.</em></h1>
+          <p class="lead">Fix tags and covers, build playlists and tidy folders, straight on the player’s drive. Everything happens in this browser tab. Nothing is uploaded.</p>
+          ${supported ? `
+            <div class="hero-cta">
+              <button class="btn primary xl" data-action="pick">${icon('folder', 20)}Open Echo Mini or a music folder</button>
+              <span class="faint">Chrome or Edge on a computer, Chrome on Android</span>
+            </div>
+            <p class="faint" style="margin:0;font-size:13px">Testing? Point it at a <b>copy</b> of a music folder first.</p>
+          ` : `<div class="warn">${blocked}</div>`}
+        </div>
+        <div class="hero-art"><img src="/echo-mini.webp" alt="The Snowsky Echo Mini" width="2000" height="2000" decoding="async"></div>
+      </main>
+      <section class="how" aria-labelledby="how-title">
+        <div class="how-head"><h2 id="how-title">How it works</h2><span class="faint" style="font-size:13px">About a minute, start to finish</span></div>
+        <ol class="how-steps">
+          <li class="how-step"><div class="top"><span class="num">01</span>${icon('usb', 18)}</div>
+            <h3>Plug in your Echo Mini</h3>
+            <p>Connect it by USB in <b>Disk</b> mode. It shows up as a drive, like a memory stick. Or skip this and use a folder on your computer.</p></li>
+          <li class="how-step"><div class="top"><span class="num">02</span>${icon('folder', 18)}</div>
+            <h3>Open the drive here</h3>
+            <p>Pick the player (or any music folder). Your browser asks once to let this page read it, and again before anything is written.</p></li>
+          <li class="how-step"><div class="top"><span class="num">03</span>${icon('sparkle', 18)}</div>
+            <h3>Tidy up, then eject</h3>
+            <p>Fix tags and covers, build playlists, sort folders. Nothing changes until you press Apply or Save.</p></li>
         </ol>
-        <div class="note">GILB shows both the internal storage and the microSD card over USB. On RECHO only the internal storage shows: use a card reader for the card.</div>
+      </section>
+      <div class="land-notes">
+        <div class="note info">${icon('info', 18)}<div><b>The microSD card</b><br>GILB shows both the internal storage and the microSD card over USB. On RECHO only the internal storage shows: use a card reader for the card.</div></div>
+        <a class="gl-card" href="${GILBS_LAND}" target="_blank" rel="noopener"><span class="gl">GILB</span><span><b>Looking for player themes?</b>GILB’s Land has themes and layouts for the player ↗</span></a>
       </div>
-    </main>
+    </div>
+    <footer class="land-foot"><span>Your files never leave this computer.</span><span class="mono">Echo Library</span></footer>
   </div>`;
 }
 
 function renderScanning(msg, frac) {
+  const pct = Math.round(frac * 100);
+  const box = app.querySelector('.scanning');
+  if (box) {   // only the words and the bar change, so the loading tiles keep shimmering
+    box.querySelector('h2').textContent = msg;
+    box.querySelector('.progress > div').style.width = pct + '%';
+    return;
+  }
   app.innerHTML = `
   <div class="scanning">
-    <div class="brand"><span class="logo">${ICON_MUSIC}</span>Echo Library</div>
-    <h2>${esc(msg)}</h2>
-    <div class="progress"><div style="width:${Math.round(frac * 100)}%"></div></div>
+    <div class="brand"><span class="logo">${ICON_MUSIC}</span><span class="wordmark">Echo Library</span></div>
+    <div class="scan-head"><h2 aria-live="polite">${esc(msg)}</h2>
+      <div class="progress"><div style="width:${pct}%"></div></div></div>
+    <div class="grid" aria-hidden="true">${'<div class="album skel"><div class="cover"></div><span class="t"></span><span class="a"></span></div>'.repeat(10)}</div>
   </div>`;
 }
 
@@ -243,25 +319,30 @@ function shell(content) {
   ];
   return `
   <div class="shell">
-    <aside class="side">
-      <div class="brand"><span class="logo">${ICON_MUSIC}</span>Echo Library</div>
-      <div class="device">
-        <div class="row"><b>${esc(state.root.name)}</b><span style="color:var(--ok)"><span class="dot"></span>Open</span></div>
-        <span class="faint mono">${state.tracks.length} files · ${formatBytes(total)}</span>
-        <div class="tools" style="margin-top:6px">
-          <button class="btn small" data-action="rescan">Rescan</button>
-          <button class="btn small" data-action="pick">Change</button>
+    <header class="side">
+      <div class="bar">
+        <div class="brand"><span class="logo">${ICON_MUSIC}</span><span class="wordmark">Echo Library</span></div>
+        <div class="device">
+          <span class="dev-ico">${icon('drive', 18)}</span>
+          <span class="dev-txt"><span class="dev-name" title="${esc(state.root.name)}">${esc(state.root.name)}</span>
+            <span class="faint mono" style="font-size:11px"><span class="dot"></span>${state.tracks.length.toLocaleString()} files · ${formatBytes(total)}</span></span>
+          <span class="tools">
+            <button class="btn small ghost" data-action="rescan">${icon('rescan', 14)}Rescan</button>
+            <button class="btn small ghost" data-action="pick">${icon('change', 14)}Change</button>
+          </span>
         </div>
-        <label class="faint" style="font-size:13px;display:flex;flex-direction:column;gap:4px;margin-top:6px">Player firmware
-          <select class="input" id="firmware" style="padding:6px 8px">
-            ${Object.values(FIRMWARES).map((f) => `<option value="${f.id}" ${f === state.fw ? 'selected' : ''}>${f.name}</option>`).join('')}
-          </select>
-        </label>
+        <div class="grow-r">
+          <div class="fw"><span class="label">Firmware</span>
+            <div class="seg" role="group" aria-label="Player firmware">
+              ${[FIRMWARES.rechord, FIRMWARES.recho].map((f) => `<button data-fw="${f.id}" aria-pressed="${f === state.fw}">${f.name}</button>`).join('')}
+            </div></div>
+          ${swatches()}
+        </div>
       </div>
       <nav class="nav" aria-label="Sections">
-        ${nav.map(([id, label, n]) => `<button data-view="${id}" ${state.view === id ? 'aria-current="page"' : ''}>${label}${n ? `<span class="badge">${n}</span>` : ''}</button>`).join('')}
+        ${nav.map(([id, label, n]) => `<button data-view="${id}" ${state.view === id ? 'aria-current="page"' : ''}>${icon(id)}${label}${n ? `<span class="badge">${n}</span>` : ''}</button>`).join('')}
       </nav>
-    </aside>
+    </header>
     <main class="main">${content}</main>
   </div>`;
 }
@@ -277,12 +358,22 @@ function albumFlags(a) {
   return '';
 }
 
+const isHiRes = (t) => (t.format.bitsPerSample || 0) >= 24 || (t.format.sampleRate || 0) > 48000;
+const albumYear = (a) => a.tracks.find((t) => t.tags.year)?.tags.year || '';
+/** The album's formats as small badges: FLAC / MP3 / …, plus the hi-res one (24/96) in gold. */
+function formatBadges(a) {
+  const exts = [...new Set(a.tracks.map((t) => extOf(t.name).toUpperCase()))].slice(0, 2);
+  const hi = a.tracks.find(isHiRes);
+  const hiLabel = hi ? `${hi.format.bitsPerSample || 24}/${+((hi.format.sampleRate || 0) / 1000).toFixed(1) || ''}` : '';
+  return exts.map((e) => `<span class="fbadge">${esc(e)}</span>`).join('') + (hi ? `<span class="fbadge hi">${esc(hiLabel)}</span>` : '');
+}
+
 function filteredAlbums() {
   const q = state.query.toLowerCase().trim();
   return state.albums.filter((a) => {
     if (state.filter === 'flac' && !a.tracks.some((t) => extOf(t.name) === 'flac')) return false;
     if (state.filter === 'mp3' && !a.tracks.some((t) => extOf(t.name) === 'mp3')) return false;
-    if (state.filter === 'hires' && !a.tracks.some((t) => (t.format.bitsPerSample || 0) >= 24 || (t.format.sampleRate || 0) > 48000)) return false;
+    if (state.filter === 'hires' && !a.tracks.some(isHiRes)) return false;
     if (state.filter === 'issues' && !albumFlags(a)) return false;
     if (!q) return true;
     return a.title.toLowerCase().includes(q) || a.artist.toLowerCase().includes(q) || a.tracks.some((t) => (t.tags.title || t.name).toLowerCase().includes(q));
@@ -294,76 +385,92 @@ function coverHtml(a, big = false) {
   const flag = big ? '' : albumFlags(a);
   return `<div class="cover" data-cover="${esc(a.key)}" style="background:${tileBg(a.key)}">
     ${url ? `<img src="${url}" alt="">` : `<span class="initials">${esc(initials(a.title))}</span>`}
-    ${flag ? `<span class="flag">${esc(flag)}</span>` : ''}
+    ${big ? '' : `<span class="badges">${formatBadges(a)}</span>`}
+    ${flag ? `<span class="flag" title="${esc(flag)}" aria-label="Needs attention: ${esc(flag)}">!</span>` : ''}
+    ${big ? '' : `<span class="cov-over"><span class="mono">${a.tracks.length} song${a.tracks.length === 1 ? '' : 's'} · ${formatBytes(a.tracks.reduce((s, t) => s + t.size, 0))}</span><span class="cov-cta">Open album</span></span>`}
   </div>`;
 }
 
 function renderAlbums() {
-  if (state.album) return renderAlbumDetail();
   const totalDur = state.tracks.reduce((s, t) => s + (t.format.duration || 0), 0);
+  const totalSize = state.tracks.reduce((s, t) => s + t.size, 0);
   const list = filteredAlbums();
-  const chip = (id, label) => `<button class="chip" data-filter="${id}" aria-pressed="${state.filter === id}">${label}</button>`;
+  const count = {
+    all: state.albums.length,
+    flac: state.albums.filter((a) => a.tracks.some((t) => extOf(t.name) === 'flac')).length,
+    mp3: state.albums.filter((a) => a.tracks.some((t) => extOf(t.name) === 'mp3')).length,
+    hires: state.albums.filter((a) => a.tracks.some(isHiRes)).length,
+    issues: state.albums.filter((a) => albumFlags(a)).length,
+  };
+  const chip = (id, label) => `<button class="chip" data-filter="${id}" aria-pressed="${state.filter === id}">${label}<span class="n">${count[id]}</span></button>`;
   return `
     <div class="head">
-      <div><h1>Albums</h1><div class="sub">${state.albums.length} albums · ${state.tracks.length} tracks${totalDur ? ' · ' + formatDuration(totalDur) : ''}</div></div>
+      <div><h1>Albums</h1><div class="sub mono">${state.albums.length} albums · ${state.tracks.length.toLocaleString()} songs${totalDur ? ' · ' + formatDuration(totalDur) : ''} · ${formatBytes(totalSize)}</div></div>
       <div class="tools">
-        <label class="search"><span class="sr-only">Search</span>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-          <input type="search" id="q" placeholder="Search albums, artists, tracks" value="${esc(state.query)}">
-        </label>
-        <button class="btn" data-action="find-covers">Find missing covers</button>
-        <button class="btn" data-action="find-lyrics">Find lyrics</button>
-        <button class="btn" data-action="find-missing">Missing songs</button>
+        <button class="btn" data-action="find-covers">${icon('albums', 15)}Find missing covers</button>
+        <button class="btn" data-action="find-lyrics">${icon('playlists', 15)}Find lyrics</button>
+        <button class="btn" data-action="find-missing">${icon('sparkle', 15)}Missing songs</button>
         ${loadWanted().length ? `<button class="btn" data-action="add-downloads">Add downloads (${loadWanted().length})</button>` : ''}
       </div>
     </div>
+    <label class="search wide"><span class="sr-only">Search</span>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input type="search" id="q" placeholder="Search albums, artists, songs" value="${esc(state.query)}">
+      <kbd class="kbd" aria-hidden="true">/</kbd>
+    </label>
     <div class="chips">${chip('all', 'All')}${chip('flac', 'FLAC')}${chip('mp3', 'MP3')}${chip('hires', 'Hi-res')}${chip('issues', 'Needs attention')}</div>
     ${list.length ? `<div class="grid">${list.map((a) => `
-      <button class="album" data-album="${esc(a.key)}">
+      <button class="album lazy" data-album="${esc(a.key)}" aria-label="${esc(a.title)} by ${esc(a.artist)}">
         ${coverHtml(a)}
         <span class="t">${esc(a.title)}</span>
-        <span class="a">${esc(a.artist)}</span>
-        <span class="m">${esc(a.formatLabel)} · ${a.tracks.length} track${a.tracks.length === 1 ? '' : 's'}</span>
-      </button>`).join('')}</div>` : `<div class="empty">${state.tracks.length ? 'No albums match.' : 'No music files found in this folder.'}</div>`}`;
+        <span class="a">${esc(a.artist)}${albumYear(a) ? ' · ' + esc(albumYear(a)) : ''}</span>
+      </button>`).join('')}</div>` : `<div class="empty">${state.tracks.length ? 'No albums match.' : 'No music files found in this folder.'}</div>`}
+    ${state.album ? renderAlbumDetail() : ''}`;
 }
 
+/** One album's songs, in a drawer over the grid. */
 function renderAlbumDetail() {
   const a = state.albums.find((x) => x.key === state.album);
-  if (!a) { state.album = null; return renderAlbums(); }
+  if (!a) { state.album = null; return ''; }
   const issueById = new Map();
   for (const i of state.issues) if (!issueById.has(i.track.id)) issueById.set(i.track.id, i);
+  const enter = state.drawerEnter ? ' enter' : '';
+  const year = albumYear(a);
   return `
-    <button class="back" data-action="back">← All albums</button>
-    <div class="album-head">
-      ${coverHtml(a, true)}
-      <div style="display:flex;flex-direction:column;gap:6px">
-        <h1>${esc(a.title)}</h1>
-        <span class="muted">${esc(a.artist)} · ${a.tracks.length} tracks${a.duration ? ' · ' + formatDuration(a.duration) : ''}</span>
-        <span class="faint mono" style="font-size:12px">${esc(a.formatLabel)}</span>
+    <button class="drawer-scrim${enter}" data-action="back" aria-label="Close the album" tabindex="-1"></button>
+    <aside class="drawer${enter}" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+      <div class="drawer-head">
+        ${coverHtml(a, true)}
+        <div class="drawer-ttl">
+          <span class="label">Album · ${a.tracks.length} song${a.tracks.length === 1 ? '' : 's'}</span>
+          <h2 id="drawer-title">${esc(a.title)}</h2>
+          <span class="muted">${esc(a.artist)}${year ? ' · ' + esc(year) : ''}${a.duration ? ' · ' + formatDuration(a.duration) : ''}</span>
+          <span class="badges">${formatBadges(a)}</span>
+        </div>
+        <button class="iconbtn close" data-action="back" aria-label="Close" title="Close (Esc)">×</button>
       </div>
-    </div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>#</th><th>Title</th><th>File</th><th>Format</th><th></th></tr></thead>
-      <tbody>${a.tracks.map((t) => {
+      <ol class="tracks">${a.tracks.map((t, i) => {
         const iss = issueById.get(t.id);
-        return `<tr>
-          <td class="mono faint">${t.tags.track ?? '–'}</td>
-          <td>${esc(t.tags.title || stemOf(t.name))}${t.tags.artist && t.tags.artist !== a.artist ? `<div class="faint" style="font-size:13px">${esc(t.tags.artist)}</div>` : ''}
-              ${iss ? `<div style="font-size:12px;color:var(--accent)">${esc(iss.message)}</div>` : ''}</td>
-          <td class="path">${esc(t.path)}</td>
-          <td class="mono faint" style="font-size:12px">${esc(formatLabel(t))}</td>
-          <td>${taggable(t) ? `<button class="btn small" data-edit="${t.id}">Edit tags</button>` : ''}</td>
-        </tr>`;
-      }).join('')}</tbody>
-    </table></div>
-    <div class="tools">
-      <button class="btn" data-edit-album="${esc(a.key)}">Edit album tags for all tracks</button>
-      <button class="btn" data-set-cover="${esc(a.key)}">${covers.get(a.key) ? 'Change cover…' : 'Set cover…'}</button>
-      <button class="btn" data-tag-check="${esc(a.key)}">Check tags online…</button>
-      <button class="btn" data-lyrics-album="${esc(a.key)}">Find lyrics…</button>
-      <button class="btn" data-rg-album="${esc(a.key)}">ReplayGain…</button>
-      <button class="btn" data-missing-album="${esc(a.key)}">Find missing songs…</button>
-    </div>`;
+        const title = t.tags.title || stemOf(t.name);
+        return `<li class="track${iss ? ' has-issue' : ''}">
+          <span class="num mono">${String(t.tags.track ?? i + 1).padStart(2, '0')}</span>
+          <span class="grow"><span class="ttl">${esc(title)}</span>
+            <span class="sub2 faint mono" title="${esc(t.path)}">${esc(t.name)}${t.tags.artist && t.tags.artist !== a.artist ? ` · ${esc(t.tags.artist)}` : ''}</span>
+            ${iss ? `<span class="issue">${esc(iss.message)}</span>` : ''}</span>
+          <span class="fmt mono faint">${esc(formatLabel(t))}</span>
+          <span class="dur mono faint">${t.format.duration ? formatDuration(t.format.duration) : ''}</span>
+          ${taggable(t) ? `<button class="btn small ghost" data-edit="${t.id}">Edit</button>` : '<span class="edit-gap"></span>'}
+        </li>`;
+      }).join('')}</ol>
+      <div class="drawer-foot">
+        <button class="btn primary" data-edit-album="${esc(a.key)}">Edit album tags</button>
+        <button class="btn" data-set-cover="${esc(a.key)}">${covers.get(a.key) ? 'Change cover…' : 'Set cover…'}</button>
+        <button class="btn" data-tag-check="${esc(a.key)}">Check tags online…</button>
+        <button class="btn" data-lyrics-album="${esc(a.key)}">Find lyrics…</button>
+        <button class="btn" data-rg-album="${esc(a.key)}">ReplayGain…</button>
+        <button class="btn" data-missing-album="${esc(a.key)}">Find missing songs…</button>
+      </div>
+    </aside>`;
 }
 
 // ----- Set an album's cover -----
@@ -386,7 +493,7 @@ function openCoverDialog(album) {
         <div id="cv-results" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:10px;max-height:300px;overflow:auto"></div>
         <span class="faint" style="font-size:12px">Matched with <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a>, covers from the <a href="https://coverartarchive.org" target="_blank" rel="noopener">Cover Art Archive</a>. The artist and album names are sent when you search; nothing else is.</span>
       </div>
-      <div id="cv-drop" tabindex="0" style="border:2px dashed var(--line, #555);border-radius:12px;padding:18px;display:flex;gap:16px;align-items:center;cursor:pointer">
+      <div id="cv-drop" tabindex="0" class="dropzone" style="padding:18px;display:flex;gap:16px;align-items:center">
         <div id="cv-preview" style="width:120px;height:120px;flex:none;border-radius:8px;background:${tileBg(album.key)};display:flex;align-items:center;justify-content:center;overflow:hidden">
           <span class="initials">${esc(initials(album.title))}</span>
         </div>
@@ -495,9 +602,9 @@ function openCoverDialog(album) {
   const drop = $('cv-drop');
   drop.addEventListener('click', () => $('cv-file').click());
   drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('cv-file').click(); } });
-  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.style.borderColor = 'var(--accent)'; });
-  drop.addEventListener('dragleave', () => { drop.style.borderColor = ''; });
-  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.style.borderColor = ''; take(e.dataTransfer?.files?.[0]); });
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); take(e.dataTransfer?.files?.[0]); });
   $('cv-file').addEventListener('change', (e) => take(e.target.files?.[0]));
   dialog.onpaste = (e) => {      // (a property, not a listener: the dialog element is reused)
     const item = [...(e.clipboardData?.items || [])].find((i) => i.kind === 'file' && i.type.startsWith('image/'));
@@ -1625,14 +1732,28 @@ async function loadPlayerLists() {
   if (state.view === 'playlists') rerenderKeepScroll();
 }
 
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 function rerenderKeepScroll() {
   const keep = ['pl-lib', 'pl-list'].map((id) => [id, document.getElementById(id)?.scrollTop || 0]);
   const y = window.scrollY;
   const focused = document.activeElement?.id;
+  // Where each playlist row was, so rows that moved can slide from there.
+  const before = new Map();
+  const rowsNow = document.querySelectorAll('#pl-list .pl-row[data-ent]');
+  if (!reduceMotion() && rowsNow.length < 400) rowsNow.forEach((r) => before.set(r.dataset.ent, r.getBoundingClientRect().top));
   render();
   keep.forEach(([id, top]) => { const el = document.getElementById(id); if (el) el.scrollTop = top; });
   window.scrollTo(0, y);
   if (focused === 'pl-q') document.getElementById('pl-q')?.focus();
+  if (before.size) {
+    document.querySelectorAll('#pl-list .pl-row[data-ent]').forEach((r) => {
+      const was = before.get(r.dataset.ent);
+      if (was == null) return;
+      const dy = was - r.getBoundingClientRect().top;
+      if (Math.abs(dy) > 1 && Math.abs(dy) < 900) r.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 180, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    });
+  }
 }
 
 function openEditor({ kind, file = null, draftId = null, name, entries }) {
@@ -1705,6 +1826,7 @@ function addTracks(tracks, index) {
     note = ` (${dups.length} already in the list skipped)`;
   }
   const items = add.map((t) => ({ id: newId(), path: t.path }));
+  state.ed.flash = { ids: new Set(items.map((e) => e.id)), at: performance.now() };
   edit({ name, entries: insertAt(entries, items, index) });
   state.ed.sel = new Set(items.map((e) => e.id));
   rerenderKeepScroll();
@@ -1717,12 +1839,30 @@ const trackById = (id) => state.tracks.find((t) => t.id === Number(id));
 function removeSelected(ids = [...state.ed.sel]) {
   if (!ids.length) return;
   const { name, entries } = edNow();
+  const n = entries.filter((e) => ids.includes(e.id)).length;
   edit({ name, entries: removeIds(entries, ids) });
+  const ed = state.ed, after = ed.hist.now;
+  toast(`Removed ${n} song${n === 1 ? '' : 's'}.`, 4000, { label: 'Undo', run: () => {
+    if (state.ed !== ed || ed.hist.now !== after) return toast('The list has changed since then: use Undo (Ctrl+Z) instead.');
+    undoEdit();
+  } });
 }
 
 async function saveEditor() {
   const ed = state.ed;
-  if (!ed || !(await needWrite())) return;
+  if (!ed || ed.saving || !(await needWrite())) return;
+  ed.saving = true;
+  rerenderKeepScroll();
+  try {
+    if (await writeEditorList(ed)) ed.justSaved = performance.now();
+  } finally {
+    ed.saving = false;
+    if (state.ed === ed) rerenderKeepScroll();
+  }
+}
+
+/** Writes the open list to the player; true when it was written. */
+async function writeEditorList(ed) {
   const { name, entries } = ed.hist.now;
   const dirPath = plDir();
   const fileName = ed.file || playlistFileName(name, state.fw);
@@ -1733,10 +1873,10 @@ async function saveEditor() {
     const dir = await getDir(state.root, dirPath, true);
     let exists = true;
     try { await dir.getFileHandle(fileName); } catch { exists = false; }
-    if (exists && !ed.file && !confirm(`There's already a playlist file “${where}”. Replace it?`)) return;
+    if (exists && !ed.file && !confirm(`There's already a playlist file “${where}”. Replace it?`)) return false;
     if (!exists && dirPath) {
       const lists = await listPlaylistFiles(state.root, dirPath);
-      if (lists.length >= RECHORD_LISTS.maxLists && !confirm(`${dirPath}/ already has ${lists.length} playlists. ${state.fw.name} shows only ${RECHORD_LISTS.maxLists} (its favourites included), so this one may not show. Save anyway?`)) return;
+      if (lists.length >= RECHORD_LISTS.maxLists && !confirm(`${dirPath}/ already has ${lists.length} playlists. ${state.fw.name} shows only ${RECHORD_LISTS.maxLists} (its favourites included), so this one may not show. Save anyway?`)) return false;
     }
     await writeFileData(await dir.getFileHandle(fileName, { create: true }), out.text);
     ed.file = fileName;
@@ -1757,9 +1897,10 @@ async function saveEditor() {
     if (out.tooLong) notes.push(`${out.tooLong} left out (path too long for ${state.fw.name})`);
     if (out.cut) notes.push(`${out.cut} past the ${fmtNum(RECHORD_LISTS.maxEntries)}-song limit left out`);
     toast(`Saved ${out.written} songs to ${where}${notes.length ? `. ${notes.join('; ')}.` : '.'}`, notes.length ? 6000 : 3200);
-    rerenderKeepScroll();
+    return true;
   } catch (e) {
-    toast(`Couldn't save: ${e.message}`);
+    toast(`Couldn't save ${fileName}: ${e.message}`, 6000);
+    return false;
   }
 }
 
@@ -1794,6 +1935,14 @@ function leaveEditor() {
   render();
 }
 
+/** A labelled meter: accent, then warning from 90 %, error when over. */
+function meterHtml(n, max, label, unit = '') {
+  const pct = Math.min(100, (n / max) * 100);
+  const tone = n > max ? 'err' : pct >= 90 ? 'warn' : '';
+  return `<div class="meter ${tone}"><div class="meter-l"><span class="label">${label}</span><span class="mono"><b>${fmtNum(n)}</b> of ${fmtNum(max)}${unit}</span></div>
+    <div class="meter-bar"><div style="width:${pct}%"></div></div></div>`;
+}
+
 function renderPlaylists() {
   if (state.plFiles == null) loadPlayerLists();
   if (state.ed) return renderEditor();
@@ -1804,36 +1953,43 @@ function renderPlaylists() {
     const res = resolveEntries(d.entries, libTracks());
     return { all: res.length, missing: res.filter((r) => r.status === 'missing').length };
   };
+  const longest = files?.length ? Math.max(...files.map((f) => f.count)) : 0;
   return `
     <div class="head"><div><h1>Playlists</h1>
-      <div class="sub" style="max-width:720px">Build playlists from your music and save them to the player (${where}).${gilb && files ? ` <b>${files.length} of ${RECHORD_LISTS.maxLists}</b> lists used, favourites included.` : ''}</div></div>
+      <div class="sub" style="max-width:720px">Playlists saved on the player, as <span class="mono">.M3U</span> files ${gilb ? `in ${where}` : where}.</div></div>
       <div class="tools">
         <button class="btn" data-action="paste-playlist">Paste a list</button>
         <button class="btn" data-action="import-playlist">Import Spotify CSV</button>
         <button class="btn primary" data-action="pl-new">+ New playlist</button>
         <input type="file" id="pl-file" accept=".csv,.txt,text/csv,text/plain" hidden>
       </div></div>
-    <section style="display:flex;flex-direction:column;gap:14px">
+    ${gilb && files ? `<div class="meters">
+      ${meterHtml(files.length, RECHORD_LISTS.maxLists, 'Playlists on the player', ' lists')}
+      ${meterHtml(longest, RECHORD_LISTS.maxEntries, 'Longest list', ' songs')}
+    </div>` : ''}
+    <section class="pl-sec">
       <h2>On the player</h2>
-      ${!files ? '<div class="faint">Reading playlists…</div>' : files.length ? `<div class="pl-cards">${files.map((f) => `
-        <button class="card pl-card" data-pl-file="${esc(f.file)}">
-          <span class="t">${esc(f.title)}</span>
-          <span class="a">${fmtNum(f.count)} song${f.count === 1 ? '' : 's'} · <span class="mono">${esc(f.file)}</span></span>
-          ${gilb ? `<div class="progress" title="${f.count} of ${fmtNum(RECHORD_LISTS.maxEntries)} songs"><div style="width:${Math.min(100, (f.count / RECHORD_LISTS.maxEntries) * 100)}%"></div></div>` : ''}
+      ${!files ? '<div class="faint">Reading playlists…</div>' : files.length ? `<div class="pl-table" role="list">${files.map((f) => `
+        <button class="pl-trow" role="listitem" data-pl-file="${esc(f.file)}">
+          <span class="grow"><span class="t">${esc(f.title)}</span><span class="mono faint f">${esc(f.file)}</span></span>
+          <span class="mono c">${fmtNum(f.count)} song${f.count === 1 ? '' : 's'}</span>
+          <span class="go">Edit ›</span>
         </button>`).join('')}</div>` : '<div class="faint">No playlists on the player yet. Click <b>+ New playlist</b> to make one.</div>'}
     </section>
-    ${state.playlists.length ? `<section style="display:flex;flex-direction:column;gap:14px">
+    ${state.playlists.length ? `<section class="pl-sec">
       <h2>Drafts in this browser</h2>
       <div class="faint" style="font-size:13px;margin-top:-6px">New and imported lists that aren’t on the player yet, or still have songs missing from this folder.</div>
-      <div class="pl-cards">${state.playlists.map((d) => {
+      <div class="pl-table" role="list">${state.playlists.map((d) => {
         const c = draftCount(d);
         const have = c.all - c.missing;
-        return `<button class="card pl-card" data-playlist="${esc(d.id)}">
-          <span class="t">${esc(d.name)}</span>
-          <span class="a">${have} song${have === 1 ? '' : 's'}${c.missing ? ` · <span style="color:var(--bad)">${c.missing} missing</span>` : ''}${d.file ? ` · saved as <span class="mono">${esc(d.file)}</span>` : ''}</span>
-          ${c.all ? `<div class="progress"><div style="width:${Math.round((have / c.all) * 100)}%"></div></div>` : ''}
+        return `<button class="pl-trow" role="listitem" data-playlist="${esc(d.id)}">
+          <span class="grow"><span class="t">${esc(d.name)}</span><span class="mono faint f">${d.file ? `saved as ${esc(d.file)}` : 'not on the player yet'}</span></span>
+          ${c.missing ? `<span class="pl-flag bad">${c.missing} missing</span>` : ''}
+          <span class="mono c">${have} song${have === 1 ? '' : 's'}</span>
+          <span class="go">Edit ›</span>
         </button>`;
       }).join('')}</div></section>` : ''}
+    <button class="pl-drop" data-action="import-playlist">Drop a Spotify CSV or a text list of songs here to start a playlist, or click to pick one</button>
     <details class="card">
       <summary><b>Getting a playlist out of Spotify</b></summary>
       <ol class="steps" style="margin-top:14px">
@@ -1874,11 +2030,11 @@ function renderLibraryPane(inList) {
     albums.push(`
       <div class="pl-album" draggable="true" data-drag-album="${esc(a.key)}" title="Drag the whole album into the playlist">
         <button class="pl-toggle" data-pl-toggle="${esc(a.key)}" aria-expanded="${open}" ${words.length ? 'disabled' : ''}>
-          <span class="chev">${open ? '▾' : '▸'}</span>
-          <span class="grow"><span class="ttl">${esc(a.title)}</span><span class="faint"> · ${esc(a.artist)}</span></span>
-          <span class="faint mono" style="font-size:12px">${hits.length}${hits.length !== all.length ? ` of ${all.length}` : ''}</span>
+          <span class="thumb" data-cover="${esc(a.key)}" style="background:${tileBg(a.key)}">${covers.get(a.key) ? `<img src="${covers.get(a.key)}" alt="">` : `<span class="initials">${esc(initials(a.title))}</span>`}</span>
+          <span class="grow"><span class="ttl">${esc(a.title)}</span><span class="faint sub2">${esc(a.artist)} · ${hits.length}${hits.length !== all.length ? ` of ${all.length}` : ''} song${all.length === 1 ? '' : 's'}</span></span>
         </button>
-        <button class="btn small" data-pl-add-album="${esc(a.key)}" title="Add ${words.length && hits.length !== all.length ? 'these songs' : 'the whole album'} to the playlist">+ ${words.length && hits.length !== all.length ? 'These' : 'Album'}</button>
+        <button class="btn small ghost addall" data-pl-add-album="${esc(a.key)}" title="Add ${words.length && hits.length !== all.length ? 'these songs' : 'the whole album'} to the playlist">+ ${words.length && hits.length !== all.length ? 'Add these' : 'Add all'}</button>
+        <span class="chev" aria-hidden="true">${open ? '▾' : '›'}</span>
       </div>${rows}`);
     if (shown >= PL_LIB_MAX && words.length) { more += 1; break; }
   }
@@ -1909,7 +2065,7 @@ function renderEditor() {
   const listsUsed = files ? files.length + (onPlayer ? 0 : 1) : null;
   const where = gilb ? `${state.fw.listsDir}/${fileName}` : fileName;
   const status = ed.kind === 'file'
-    ? (edDirty() ? '<span style="color:var(--accent)">Unsaved changes</span>' : 'Saved')
+    ? (edDirty() ? 'Unsaved changes' : 'Saved')
     : !ed.file ? 'Draft in this browser · not on the player yet'
       : ed.savedHere && ed.saved === ed.hist.now ? 'Saved to the player · the missing songs wait in this draft'
         : 'Draft in this browser · the copy on the player may be older';
@@ -1922,12 +2078,6 @@ function renderEditor() {
     ? ' <button class="linkbtn" data-pl-only="all">Show all</button>'
     : ' <button class="linkbtn" data-pl-only="' + kind + '">Show only these</button>');
 
-  const meter = (n, max, label) => {
-    const pct = Math.min(100, (n / max) * 100);
-    const tone = n > max ? 'var(--bad)' : pct >= 90 ? 'var(--accent)' : 'var(--ok)';
-    return `<div class="pl-meter"><div class="pl-meter-l"><b style="color:${n > max ? 'var(--bad)' : 'inherit'}">${fmtNum(n)}</b> / ${fmtNum(max)} ${label}</div>
-      <div class="progress"><div style="width:${pct}%;background:${tone}"></div></div></div>`;
-  };
   const warns = [];
   if (chk.over) warns.push(`<span style="color:var(--bad)">${fmtNum(chk.over)} songs are past ${state.fw.name}’s ${fmtNum(RECHORD_LISTS.maxEntries)}-song limit and won’t be saved.</span>`);
   if (chk.tooLong.size) warns.push(`<span style="color:var(--bad)">${chk.tooLong.size} song${chk.tooLong.size === 1 ? ' has' : 's have'} a path longer than ${RECHORD_LISTS.maxLineBytes} bytes; the player can’t play ${chk.tooLong.size === 1 ? 'it' : 'them'} from a playlist, so ${chk.tooLong.size === 1 ? 'it’s' : 'they’re'} left out. Shorter folder or file names fix it.</span>`);
@@ -1937,74 +2087,95 @@ function renderEditor() {
   if (counts.absent + counts.kept) warns.push(`${counts.absent + counts.kept} song${counts.absent + counts.kept === 1 ? ' isn’t' : 's aren’t'} in this folder (the SD card, or files that were removed). ${counts.absent + counts.kept === 1 ? 'It’s' : 'They’re'} kept in the list as written.${onlyBtn('elsewhere')}`);
 
   const FLAG = {
-    missing: ['Missing', 'var(--bad)', 'Not in this folder: left out when saving'],
-    absent: ['Not here', 'var(--faint)', 'This file isn’t in this folder: kept as written'],
-    kept: ['Elsewhere','var(--faint)', 'Not in this folder (for example on the SD card): kept as written'],
-    likely: ['Probably', 'var(--accent)', 'The title matches but the artist name differs'],
+    missing: ['Missing', 'bad', 'Not in this folder: left out when saving'],
+    absent: ['Not here', 'info', 'This file isn’t in this folder: kept as written'],
+    kept: ['Elsewhere', 'info', 'Not in this folder (for example on the SD card): kept as written'],
+    likely: ['Probably', 'likely', 'The title matches but the artist name differs'],
   };
+  const flashAge = ed.flash ? performance.now() - ed.flash.at : Infinity;
   const rows = res.map((r, i) => {
     if (ed.only && !plShown(ed.only, r)) return '';
     const l = entryLabel(r);
     const e = r.entry;
     const long = chk.tooLong.has(e.id);
     let flag = FLAG[r.status];
-    if (r.status === 'kept' && /^\/SD\//i.test(e.line || '')) flag = ['SD card', 'var(--faint)', 'On the SD card: kept as written'];
-    if (long) flag = ['Path too long', 'var(--bad)', `Over ${RECHORD_LISTS.maxLineBytes} bytes: the player would skip it, so it’s left out`];
+    if (r.status === 'kept' && /^\/SD\//i.test(e.line || '')) flag = ['SD card', 'info', 'On the SD card: kept as written'];
+    if (long) flag = ['Path too long', 'bad', `Over ${RECHORD_LISTS.maxLineBytes} bytes: the player would skip it, so it’s left out`];
     const album = r.track?.tags?.album;
-    return `<li class="pl-row${sel.has(e.id) ? ' sel' : ''}${r.status === 'missing' || long ? ' dim' : ''}" draggable="true" data-ent="${esc(e.id)}">
+    const fresh = flashAge < 900 && ed.flash.ids.has(e.id);
+    return `<li class="pl-row${sel.has(e.id) ? ' sel' : ''}${r.status === 'missing' || long ? ' dim' : ''}${fresh ? ' is-new' : ''}" draggable="true" data-ent="${esc(e.id)}"${fresh ? ` style="animation-delay:-${Math.round(flashAge)}ms"` : ''}>
       <span class="grip" aria-hidden="true">⋮⋮</span>
       <span class="num mono faint">${i + 1}</span>
       <span class="grow"><span class="ttl">${esc(l.title)}</span><span class="sub2 faint">${esc([l.artist, album].filter(Boolean).join(' · '))}</span></span>
-      ${flag ? `<span class="pl-flag" style="color:${flag[1]}" title="${esc(flag[2])}">${flag[0]}</span>` : ''}
+      ${flag ? `<span class="pl-flag ${flag[1]}" title="${esc(flag[2])}">${flag[0]}</span>` : ''}
       <span class="mono faint dur">${formatDuration(l.secs)}</span>
       <button class="iconbtn" data-pl-remove="${esc(e.id)}" aria-label="Remove ${esc(l.title)}" title="Remove from the playlist">×</button>
     </li>`;
   }).join('');
 
-  const selTools = sel.size ? `
-    <span class="faint" style="font-size:13px">${sel.size} selected</span>
-    <button class="btn small" data-action="pl-up" title="Move up (Alt+↑)">↑</button>
-    <button class="btn small" data-action="pl-down" title="Move down (Alt+↓)">↓</button>
-    <button class="btn small danger" data-action="pl-remove-sel" title="Remove (Delete)">Remove</button>` : '';
+  const dirty = edDirty();
+  const saved = ed.kind === 'file' && !dirty;
+  const justSaved = ed.justSaved && performance.now() - ed.justSaved < 1200;
+  const saveBtn = ed.saving
+    ? '<button class="btn primary saving" disabled><span class="breath" aria-hidden="true"></span>Saving…</button>'
+    : saved
+      ? `<button class="btn saved${justSaved ? ' just' : ''}" data-action="pl-save" disabled><svg class="check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>Saved to player</button>`
+      : '<button class="btn primary" data-action="pl-save">Save to player</button>';
+  const none = sel.size ? '' : 'disabled';
+  const icoUndo = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>';
+  const icoRedo = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg>';
+  const shownCount = ed.only ? res.filter((r) => plShown(ed.only, r)).length : 0;
 
   return `
-    <button class="back" data-action="pl-back">← All playlists</button>
-    <div class="head">
-      <div style="flex:1 1 320px;min-width:0">
-        <label class="sr-only" for="pl-name">Playlist name</label>
-        <input class="input pl-name" id="pl-name" value="${esc(name)}" maxlength="120" autocomplete="off" spellcheck="false">
-        <div class="sub">${status} · <span class="mono">${esc(where)}</span></div>
-      </div>
-      <div class="tools">
-        <button class="btn small" data-action="pl-undo" ${ed.hist.canUndo ? '' : 'disabled'} title="Undo (Ctrl+Z)">↶ Undo</button>
-        <button class="btn small" data-action="pl-redo" ${ed.hist.canRedo ? '' : 'disabled'} title="Redo (Ctrl+Y)">↷ Redo</button>
-        ${counts.missing ? '<button class="btn small" data-action="pl-missing" title="Exportify-style CSV, ready for the Nicotine+ Playlist Import plugin">Missing songs (CSV)</button>' : ''}
-        <button class="btn small danger" data-action="pl-delete">${ed.kind === 'draft' ? 'Remove draft' : 'Delete'}</button>
-        <button class="btn primary" data-action="pl-save" ${ed.kind === 'file' && !edDirty() ? 'disabled' : ''}>${ed.kind === 'file' && !edDirty() ? '✓ Saved' : 'Save to player'}</button>
-      </div>
+    <div class="pl-top">
+      <button class="back" data-action="pl-back">← All playlists</button>
+      ${gilb ? `<div class="meters compact">
+        ${meterHtml(chk.songs + chk.over, RECHORD_LISTS.maxEntries, 'Songs')}
+        ${listsUsed != null ? meterHtml(listsUsed, RECHORD_LISTS.maxLists, onPlayer ? 'Lists' : 'Lists, with this one') : ''}
+      </div>` : ''}
     </div>
-    ${gilb ? `<div class="pl-limits">
-      ${meter(chk.songs + chk.over, RECHORD_LISTS.maxEntries, 'songs')}
-      ${listsUsed != null ? meter(listsUsed, RECHORD_LISTS.maxLists, `lists on the player${onPlayer ? '' : ' with this one'}`) : ''}
-      <div class="pl-meter"><div class="pl-meter-l faint">${fmtNum(chk.songs)} song${chk.songs === 1 ? '' : 's'}${chk.seconds ? ` · ${formatDuration(chk.seconds)}` : ''}</div></div>
-    </div>` : `<div class="faint" style="font-size:14px">${fmtNum(chk.songs)} song${chk.songs === 1 ? '' : 's'}${chk.seconds ? ` · ${formatDuration(chk.seconds)}` : ''}</div>`}
-    ${warns.length ? `<ul class="pl-warns">${warns.map((w) => `<li>${w}</li>`).join('')}</ul>` : ''}
     <div class="pl-edit">
-      <section class="pl-pane" aria-label="Your music">
+      <section class="pl-pane pl-libpane" aria-label="Your music">
         <div class="pl-pane-head">
-          <label class="search" style="flex:1"><span aria-hidden="true">⌕</span><span class="sr-only">Search your music</span>
-            <input id="pl-q" type="search" placeholder="Search songs, artists, albums" value="${esc(state.plQuery)}" autocomplete="off" style="width:100%"></label>
+          <div class="pane-title"><h3>Your music</h3><span class="mono faint">${fmtNum(state.albums.length)} albums</span></div>
+          <label class="search"><span aria-hidden="true">⌕</span><span class="sr-only">Search your music</span>
+            <input id="pl-q" type="search" placeholder="Search songs, albums, artists" value="${esc(state.plQuery)}" autocomplete="off"></label>
+          <div class="faint pane-hint"><span class="pl-hint-mouse">Drag a song or album onto the playlist, or use +.</span><span class="pl-hint-touch">Tap + to add a song, or Add all for an album.</span></div>
         </div>
         <div class="pl-scroll" id="pl-lib">${renderLibraryPane(inList)}</div>
       </section>
-      <section class="pl-pane" aria-label="The playlist">
-        <div class="pl-pane-head"><b>Playlist</b><span class="grow"></span>${selTools}</div>
-        ${ed.only ? `<div class="pl-only">Showing only the ${res.filter((r) => plShown(ed.only, r)).length} songs ${ed.only === 'missing' ? 'missing from this folder' : 'not in this folder'}.
+      <section class="pl-pane pl-listpane" aria-label="The playlist">
+        <div class="pl-list-head">
+          <div class="pl-list-ttl">
+            <span class="label">The playlist</span>
+            <label class="sr-only" for="pl-name">Playlist name</label>
+            <input class="pl-name" id="pl-name" value="${esc(name)}" maxlength="120" autocomplete="off" spellcheck="false">
+            <span class="mono faint pl-meta">${esc(where)} · ${fmtNum(chk.songs)} song${chk.songs === 1 ? '' : 's'}${chk.seconds ? ` · ${formatDuration(chk.seconds)}` : ''}</span>
+          </div>
+          <div class="pl-save">
+            ${saved ? '' : `<span class="pl-status${dirty ? ' dirty' : ''}">${status}</span>`}
+            ${saveBtn}
+          </div>
+        </div>
+        <div class="pl-toolbar">
+          <button class="btn small ghost icon" data-action="pl-undo" ${ed.hist.canUndo ? '' : 'disabled'} title="Undo (Ctrl+Z)" aria-label="Undo">${icoUndo}</button>
+          <button class="btn small ghost icon" data-action="pl-redo" ${ed.hist.canRedo ? '' : 'disabled'} title="Redo (Ctrl+Y)" aria-label="Redo">${icoRedo}</button>
+          <span class="tb-sep" aria-hidden="true"></span>
+          <button class="btn small ghost" data-action="pl-up" ${none} title="Move up (Alt+↑)">↑ Move up</button>
+          <button class="btn small ghost" data-action="pl-down" ${none} title="Move down (Alt+↓)">↓ Move down</button>
+          <button class="btn small ghost danger" data-action="pl-remove-sel" ${none} title="Remove (Delete)">Remove</button>
+          ${sel.size ? `<span class="selpill"><b>${sel.size}</b> selected</span><button class="btn small ghost" data-action="pl-clear-sel">Clear</button>` : ''}
+          <span class="grow"></span>
+          ${counts.missing ? '<button class="btn small ghost" data-action="pl-missing" title="Exportify-style CSV, ready for the Nicotine+ Playlist Import plugin">Missing songs (CSV)</button>' : ''}
+          <button class="btn small ghost danger" data-action="pl-delete">${ed.kind === 'draft' ? 'Remove draft' : 'Delete'}</button>
+        </div>
+        ${warns.length ? `<ul class="pl-warns">${warns.map((w) => `<li>${w}</li>`).join('')}</ul>` : ''}
+        ${ed.only ? `<div class="pl-only">Showing only the ${shownCount} songs ${ed.only === 'missing' ? 'missing from this folder' : 'not in this folder'}.
           <button class="linkbtn" data-action="pl-select-shown">Select them all</button> <button class="linkbtn" data-pl-only="all">Show all</button></div>` : ''}
-        <ol class="pl-scroll pl-list" id="pl-list">${rows || '<li class="pl-empty">Drag songs or albums here, or click <b>+</b> next to a song.</li>'}</ol>
+        <ol class="pl-scroll pl-list" id="pl-list">${rows || '<li class="pl-empty">Drag songs or albums here, or click <b>+</b> next to a song.</li>'}${rows && !ed.only ? '<li class="pl-endzone" aria-hidden="true">+ Drop songs or albums here to add them to the end</li>' : ''}</ol>
       </section>
     </div>
-    <div class="faint pl-hint" style="font-size:13px"><span class="pl-hint-mouse">Drag to reorder. Click to select, Shift or Ctrl-click to select several, then drag them together. Delete removes, Alt+↑/↓ moves, Ctrl+Z undoes.</span><span class="pl-hint-touch">Tap <b>+</b> to add a song or <b>+ Album</b> for a whole album. Tap songs in the playlist to select them, then use ↑ ↓ to move them or Remove.</span></div>`;
+    <div class="faint pl-hint" style="font-size:13px"><span class="pl-hint-mouse">Drag to reorder. Click to select, Shift or Ctrl-click to select several, then drag them together. Delete removes, Alt+↑/↓ moves, Ctrl+Z undoes.</span><span class="pl-hint-touch">Tap songs in the playlist to select them, then use Move up, Move down or Remove.</span></div>`;
 }
 
 function addPlaylist(name, text) {
@@ -2076,6 +2247,8 @@ app.addEventListener('dragstart', (e) => {
     }
     const order = edNow().entries.map((x) => x.id).filter((x) => state.ed.sel.has(x));
     plDrag = { kind: 'move', ids: order };
+    // the rows being moved stay where they were, faded, until they land
+    requestAnimationFrame(() => document.querySelectorAll('#pl-list .pl-row.sel').forEach((r) => r.classList.add('is-drag')));
   } else return;
   e.dataTransfer.effectAllowed = plDrag.kind === 'move' ? 'move' : 'copy';
   e.dataTransfer.setData('text/plain', plDrag.kind === 'move' ? `${plDrag.ids.length} songs` : `${plDrag.tracks.length} songs`);
@@ -2119,7 +2292,25 @@ app.addEventListener('drop', (e) => {
   }
 });
 
-app.addEventListener('dragend', () => { plDrag = null; plDrop = null; clearDropMarks(); });
+app.addEventListener('dragend', () => { plDrag = null; plDrop = null; clearDropMarks(); document.querySelectorAll('.is-drag').forEach((r) => r.classList.remove('is-drag')); });
+
+// The playlists page: drop a CSV or text file to import it.
+app.addEventListener('dragover', (e) => {
+  const zone = e.target.closest?.('.pl-drop');
+  if (!zone || plDrag || !e.dataTransfer?.types?.includes('Files')) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+  zone.classList.add('over');
+});
+app.addEventListener('dragleave', (e) => e.target.closest?.('.pl-drop')?.classList.remove('over'));
+app.addEventListener('drop', async (e) => {
+  const zone = e.target.closest?.('.pl-drop');
+  if (!zone || plDrag) return;
+  e.preventDefault();
+  zone.classList.remove('over');
+  const file = e.dataTransfer.files?.[0];
+  if (file) addPlaylist(file.name.replace(/\.(csv|txt)$/i, '').replace(/_/g, ' '), await file.text());
+});
 
 // selecting rows: click, Ctrl-click, Shift-click (buttons in a row do their own thing)
 app.addEventListener('click', (e) => {
@@ -2146,6 +2337,22 @@ app.addEventListener('dblclick', (e) => {
   if (!state.ed || e.target.closest('button')) return;
   const tr = e.target.closest('[data-drag-track]');
   if (tr) addTracks([trackById(tr.dataset.dragTrack)].filter(Boolean));
+});
+
+// Albums: Esc closes the album drawer; "/" jumps to the search box.
+document.addEventListener('keydown', (e) => {
+  if (state.view !== 'albums' || !state.root || document.querySelector('dialog[open]')) return;
+  if (e.key === 'Escape' && state.album) {
+    e.preventDefault();
+    const k = state.album;
+    state.album = null;
+    render();
+    return document.querySelector(`[data-album="${CSS.escape(k)}"]`)?.focus();
+  }
+  if (e.key === '/' && !state.album && !e.target.closest?.('input, textarea, select')) {
+    e.preventDefault();
+    document.getElementById('q')?.focus();
+  }
 });
 
 document.addEventListener('keydown', (e) => {
@@ -2186,6 +2393,7 @@ function playlistClick(d) {
   if (d.action === 'pl-undo') { undoEdit(); return true; }
   if (d.action === 'pl-redo') { undoEdit(true); return true; }
   if (d.action === 'pl-remove-sel') { removeSelected(); return true; }
+  if (d.action === 'pl-clear-sel') { state.ed.sel = new Set(); rerenderKeepScroll(); return true; }
   if (d.action === 'pl-up' || d.action === 'pl-down') {
     edit({ ...edNow(), entries: nudgeIds(edNow().entries, [...state.ed.sel], d.action === 'pl-up' ? -1 : 1) }, { keepSel: true });
     return true;
@@ -2246,21 +2454,19 @@ function renderPreview() {
       <div class="pdevice" id="device">
         <div class="rc-bezel"><div class="rc-screen" role="img" aria-label="Player screen"></div></div>
         <div class="pk-row">${names.map((n, i) => btn(i, n)).join('')}</div>
-        <div class="pk-power">${`<button type="button" class="pk pk-small" data-key="power" aria-label="Power"><span>Power</span><small>hold: off</small></button>`}
+        <div class="pk-power"><button type="button" class="pk pk-small" data-key="power" aria-label="Power"><span>Power</span><small>hold: off</small></button>
           <span class="faint" style="font-size:13px">Each button does what the label above it says. Hold for half a second for the “hold” action.</span></div>
       </div>
-      <div class="card" style="flex:1 1 280px;display:flex;flex-direction:column;gap:12px;min-width:0">
-        <h2>Keyboard</h2>
-        <div class="table-wrap" style="border:0;background:none"><table style="min-width:0">
-          <tbody>
-            <tr><td class="mono">↑ ↓</td><td>Up / down in lists, volume while playing</td></tr>
-            <tr><td class="mono">Enter</td><td>Play button (open, pause)</td></tr>
-            <tr><td class="mono">M</td><td>Menu button</td></tr>
-            <tr><td class="mono">Esc</td><td>Back button</td></tr>
-            <tr><td class="mono">1 – 5</td><td>The five buttons, left to right</td></tr>
-            <tr><td class="mono">P</td><td>Power</td></tr>
-          </tbody>
-        </table></div>
+      <div class="card side-card">
+        <h3>Keyboard</h3>
+        <dl class="keys">
+          <dt><kbd>↑</kbd><kbd>↓</kbd></dt><dd>Up / down in lists, volume while playing</dd>
+          <dt><kbd>Enter</kbd></dt><dd>Play button (open, pause)</dd>
+          <dt><kbd>M</kbd></dt><dd>Menu button</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Back button</dd>
+          <dt><kbd>1</kbd>–<kbd>5</kbd></dt><dd>The five buttons, left to right</dd>
+          <dt><kbd>P</kbd></dt><dd>Power</dd>
+        </dl>
         <p class="faint" style="margin:0;font-size:13px">Hold a key for its hold action. With the screen off, hold Play for the next track and Back for the previous one. Volume moves in 1 dB steps and stops at −10 dB. The microSD entry is a placeholder.</p>
       </div>
     </div>`;
@@ -2291,44 +2497,58 @@ function coversCard() {
     </div>`;
 }
 
+/** The target path, with the folder and file parts that change tinted. */
+function pathDiff(from, to) {
+  const f = from.split('/');
+  return to.split('/').map((seg, i) => (seg === f[i] ? esc(seg) : `<span class="chg">${esc(seg)}</span>`)).join('<span class="sep">/</span>');
+}
+
 function renderOrganize() {
   const plan = currentPlan();
   const shown = plan.slice(0, 400);
   const sample = state.tracks.find(playable);
+  const have = new Set(state.tracks.map((t) => t.dir.toLowerCase()));
+  const newDirs = new Set(plan.map((m) => m.to.split('/').slice(0, -1).join('/')).filter((d) => d && !have.has(d.toLowerCase())));
+  const clashes = plan.filter((m) => / \(\d+\)\.[^./]+$/.test(m.to)).length;
+  const stay = Math.max(0, state.tracks.length - plan.length);
   return `
     <div class="head"><div><h1>Organize folders</h1>
-      <div class="sub" style="max-width:720px">The player browses by folder and file name, so the folder layout <i>is</i> your library. Pick a pattern, check the preview, then apply.</div></div></div>
-    <div class="card" style="display:flex;flex-direction:column;gap:16px">
-      <div class="pattern">
-        <label>Folder pattern
-          <input class="input" id="pattern" value="${esc(state.pattern)}" spellcheck="false">
-        </label>
-        <div class="chips">${PRESETS.map((p) => `<button class="chip" data-preset="${esc(p.pattern)}" aria-pressed="${p.pattern === state.pattern}">${p.label}</button>`).join('')}</div>
-      </div>
-      <div class="faint" style="font-size:13px">Tokens: <span class="mono">{albumartist} {artist} {album} {title} {track:02} {disc} {year} {genre}</span>${sample ? ` · Example: <span class="mono" style="color:var(--ok)">${esc(buildPath(state.pattern, sample))}</span>` : ''}</div>
+      <div class="sub" style="max-width:720px">Move files into a tidy folder layout built from their tags. The player browses by folder and file name, so the layout <i>is</i> your library. Nothing changes until you press Apply.</div></div></div>
+    <div class="card org-card">
+      <div class="label">Folder layout</div>
+      <div class="chips">${PRESETS.map((p) => `<button class="chip" data-preset="${esc(p.pattern)}" aria-pressed="${p.pattern === state.pattern}">${p.label}</button>`).join('')}</div>
+      <label class="org-pattern"><span class="faint">Or write your own pattern</span>
+        <input class="input" id="pattern" value="${esc(state.pattern)}" spellcheck="false">
+      </label>
+      <div class="faint" style="font-size:12px">Tokens: <span class="mono">{albumartist} {artist} {album} {title} {track:02} {disc} {year} {genre}</span>${sample ? `<br>Example: <span class="mono" style="color:var(--acc-text)">${esc(buildPath(state.pattern, sample))}</span>` : ''}</div>
       <div class="checks">
         <label><input type="checkbox" id="opt-unsupported" ${state.moveUnsupported ? 'checked' : ''}>Move unplayable files into <span class="mono">_Unsupported</span></label>
         <label><input type="checkbox" id="opt-clean" ${state.cleanEmpty ? 'checked' : ''}>Remove folders left empty</label>
-        ${state.fw.id === 'rechord' ? `<label><input type="checkbox" id="opt-covers" ${state.keepCovers ? 'checked' : ''}>Keep Now Playing covers with their albums (move them along, make new ones where albums are split up)</label>` : ''}
+        ${state.fw.id === 'rechord' ? `<label><input type="checkbox" id="opt-covers" ${state.keepCovers ? 'checked' : ''}>Keep Now Playing covers with their albums</label>` : ''}
       </div>
     </div>
-    ${coversCard()}
     ${plan.length ? `
-      <div class="table-wrap"><table>
-        <thead><tr><th>Now</th><th>After</th></tr></thead>
-        <tbody>${shown.map((m) => `<tr><td class="path">${esc(m.from)}</td><td class="path to">${esc(m.to)}</td></tr>`).join('')}</tbody>
-      </table></div>
-      ${plan.length > shown.length ? `<div class="faint">…and ${plan.length - shown.length} more. Download the change list to see them all.</div>` : ''}
       <div class="applybar">
-        <div><b>${plan.length} file${plan.length === 1 ? '' : 's'} will move or be renamed</b>
-          <div class="muted" style="font-size:13px">Only music files move${state.fw.id === 'rechord' && state.keepCovers ? ' (and their covers)' : ''}. Playlists in this folder${state.fw.listsDir ? ` and in ${state.fw.listsDir}/` : ''} are updated to the new paths. The player’s resume point may reset afterwards.</div></div>
+        <div class="org-sum">
+          <span><b>${fmtNum(plan.length)}</b> file${plan.length === 1 ? '' : 's'} move</span>
+          <span><b>${fmtNum(newDirs.size)}</b> folder${newDirs.size === 1 ? '' : 's'} created</span>
+          <span><b>${fmtNum(stay)}</b> stay put</span>
+          ${clashes ? `<span class="warn-t"><b>${clashes}</b> name clash${clashes === 1 ? '' : 'es'}</span>` : ''}
+        </div>
         <div class="tools">
           <button class="btn" data-action="export-plan">Download change list</button>
-          <button class="btn primary" data-action="apply" ${state.busy ? 'disabled' : ''}>Apply changes</button>
+          <button class="btn primary" data-action="apply" ${state.busy ? 'disabled' : ''}>Apply ${fmtNum(plan.length)} move${plan.length === 1 ? '' : 's'}</button>
         </div>
       </div>
-      <div class="progress" id="apply-progress" hidden><div></div></div>`
-    : `<div class="card empty">Everything already matches this pattern. 🎉</div>`}`;
+      <div class="progress" id="apply-progress" hidden><div></div></div>
+      <div class="muted" style="font-size:13px;margin-top:-8px">Only music files move${state.fw.id === 'rechord' && state.keepCovers ? ' (and their covers)' : ''}. Playlists in this folder${state.fw.listsDir ? ` and in ${state.fw.listsDir}/` : ''} are updated to the new paths. The player’s resume point may reset afterwards.</div>
+      <div class="moves" role="table" aria-label="Planned moves">
+        <div class="moves-h" role="row"><span class="label" role="columnheader">Now</span><span aria-hidden="true"></span><span class="label" role="columnheader">After</span></div>
+        ${shown.map((m) => `<div class="move lazy" role="row"><span class="from mono" role="cell">${esc(m.from)}</span><span class="arrow" aria-hidden="true">→</span><span class="to mono" role="cell">${pathDiff(m.from, m.to)}${/ \(\d+\)\.[^./]+$/.test(m.to) ? ' <span class="pl-flag likely">renamed: a file there has this name</span>' : ''}</span></div>`).join('')}
+      </div>
+      ${plan.length > shown.length ? `<div class="faint">…and ${fmtNum(plan.length - shown.length)} more. Download the change list to see them all.</div>` : ''}`
+    : `<div class="card empty">Everything already matches this layout.</div>`}
+    ${coversCard()}`;
 }
 
 async function runCovers(force) {
@@ -2349,10 +2569,10 @@ async function runCovers(force) {
 
 // ----- Health -----
 const KINDS = {
-  unplayable: { label: "Can't play", sub: 'Format or file RECHO can’t play', color: 'var(--bad)' },
-  'missing-tags': { label: 'Missing tags', sub: 'No title, artist, album or track #', color: 'var(--accent)' },
+  unplayable: { label: "Can't play", sub: 'Format or file the player can’t play', color: 'var(--err)' },
+  'missing-tags': { label: 'Missing tags', sub: 'No title, artist, album or track #', color: 'var(--warn)' },
   duplicate: { label: 'Duplicates', sub: 'Same song stored twice', color: 'var(--info)' },
-  'out-of-order': { label: 'Out of order', sub: 'File names sort differently from track numbers', color: 'var(--accent)' },
+  'out-of-order': { label: 'Out of order', sub: 'File names sort differently from track numbers', color: 'var(--warn)' },
   naming: { label: 'Naming', sub: 'Albums split, misnamed or out of place', color: 'var(--info)' },
 };
 
@@ -2378,17 +2598,20 @@ function renderHealth() {
     if (i.kind === 'out-of-order') return `<button class="btn small" data-fix="${idx}">Rename</button>`;
     return '';
   };
+  const withIssue = new Set(state.issues.map((i) => i.track?.id));
+  const fine = state.tracks.filter((t) => !withIssue.has(t.id)).length;
   return `
     <div class="head"><div><h1>Library health</h1>
-      <div class="sub">${total ? `${total} thing${total === 1 ? '' : 's'} to look at.` : 'No problems found.'}</div></div>
+      <div class="sub">${total ? `${fmtNum(total)} thing${total === 1 ? '' : 's'} to look at in ${fmtNum(state.tracks.length)} files. Fixes are written to the files on the player.` : `All ${fmtNum(state.tracks.length)} files look fine.`}</div></div>
       <div class="tools"><button class="btn" data-action="batch-tags">Check tags online${flaggedForTagCheck().length ? ` (${flaggedForTagCheck().length})` : '…'}</button>
         <button class="btn" data-action="replaygain" title="Measure loudness so every song plays at the same level (GILB: Settings › Playback › ReplayGain)">ReplayGain${albumsNeedingRg().length ? ` (${albumsNeedingRg().length})` : '…'}</button></div></div>
     <div class="stats">${Object.entries(KINDS).map(([k, v]) => `
-      <button class="stat" data-issue-filter="${k}" aria-pressed="${state.issueFilter === k}">
-        <div class="n" style="color:${v.color}">${counts[k] || 0}</div><div class="l">${v.label}</div><div class="s">${v.sub}</div>
-      </button>`).join('')}</div>
-    ${state.issueFilter !== 'all' ? `<button class="back" data-issue-filter="all">Show all issues</button>` : ''}
-    ${rows.length || naming.length ? `<div class="table-wrap"><table>
+      <button class="stat${counts[k] ? '' : ' zero'}" data-issue-filter="${k}" aria-pressed="${state.issueFilter === k}" style="--kc:${v.color}">
+        <div class="n">${fmtNum(counts[k] || 0)}</div><div class="l">${v.label}</div><div class="s">${v.sub}</div>
+      </button>`).join('')}
+      <div class="stat fine" style="--kc:var(--ok)"><div class="n">${fmtNum(fine)}</div><div class="l">Fine</div><div class="s">files that need nothing</div></div></div>
+    ${state.issueFilter !== 'all' ? `<button class="back" data-issue-filter="all">← Show all issues</button>` : ''}
+    ${rows.length || naming.length ? `<div class="table-wrap issues"><table>
       <thead><tr><th>File</th><th>Problem</th><th>Suggested fix</th><th></th></tr></thead>
       <tbody>${rows.map((i) => {
         const idx = state.issues.indexOf(i);
@@ -2462,7 +2685,7 @@ function renderSplashCard() {
           <canvas id="sp-canvas" width="${SPLASH_W}" height="${SPLASH_H}" style="width:${SPLASH_W}px;max-width:100%;border-radius:8px;background:#000" aria-label="Boot splash preview"></canvas>
         </div>
         <div style="display:flex;flex-direction:column;gap:10px;min-width:220px;flex:1">
-          <div id="sp-drop" tabindex="0" style="border:2px dashed var(--line, #555);border-radius:12px;padding:14px;cursor:pointer">
+          <div id="sp-drop" class="dropzone" tabindex="0" role="button">
             <b>Drop a picture here, paste one (Ctrl+V), or click to choose</b>
             <div class="faint" style="font-size:13px">Any size: JPEG, PNG or WebP. The preview shows it as the player will (its 16-bit colour).</div>
           </div>
@@ -2543,9 +2766,9 @@ async function setupSplash() {
   const drop = $('sp-drop');
   drop.addEventListener('click', () => $('sp-file').click());
   drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('sp-file').click(); } });
-  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.style.borderColor = 'var(--accent)'; });
-  drop.addEventListener('dragleave', () => { drop.style.borderColor = ''; });
-  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.style.borderColor = ''; take(e.dataTransfer?.files?.[0]); });
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); take(e.dataTransfer?.files?.[0]); });
   $('sp-file').addEventListener('change', (e) => take(e.target.files?.[0]));
   document.onpaste = (e) => {
     if (dialog.open) return;
@@ -2633,6 +2856,8 @@ function afterRender() {
   }
   setupSplash();
   setupPlaylistEditor();
+  document.body.classList.toggle('has-drawer', !!document.querySelector('.drawer'));
+  if (state.drawerEnter) { state.drawerEnter = false; document.querySelector('.drawer .close')?.focus(); }
   const q = document.getElementById('q');
   if (q) {
     q.addEventListener('input', () => {
@@ -2656,13 +2881,6 @@ function afterRender() {
   document.getElementById('opt-unsupported')?.addEventListener('change', (e) => { state.moveUnsupported = e.target.checked; render(); });
   document.getElementById('opt-clean')?.addEventListener('change', (e) => { state.cleanEmpty = e.target.checked; });
   document.getElementById('opt-covers')?.addEventListener('change', (e) => { state.keepCovers = e.target.checked; render(); });
-  document.getElementById('firmware')?.addEventListener('change', async (e) => {
-    setFirmware(e.target.value);
-    state.cfg = await readCfg(state.root);
-    recompute();
-    render();
-    toast(`Set up for ${state.fw.name}.`);
-  });
   const device = document.getElementById('device');
   if (device) {
     mountPlayer(device, { getTracks: () => state.tracks, rootName: state.root?.name || 'Internal' });
@@ -2693,7 +2911,7 @@ function afterRender() {
         covers.set(key, url);
         document.querySelectorAll(`[data-cover="${CSS.escape(key)}"]`).forEach((el) => {
           el.querySelector('.initials')?.remove();
-          if (!el.querySelector('img')) el.insertAdjacentHTML('afterbegin', `<img src="${url}" alt="">`);
+          if (!el.querySelector('img')) el.insertAdjacentHTML('afterbegin', `<img class="fade" src="${url}" alt="" onload="this.classList.add('in')">`);
         });
       });
     }
@@ -2708,11 +2926,29 @@ app.addEventListener('click', async (e) => {
   const d = el.dataset;
   if (d.action === 'pick') return pickFolder();
   if (d.action === 'rescan') return scan(state.root);
-  if (d.view) { state.view = d.view; state.album = null; return render(); }
+  if (d.accentSet) return setAccent(d.accentSet);
+  if (d.fw) {
+    if (d.fw === state.fw.id) return;
+    setFirmware(d.fw);
+    state.cfg = await readCfg(state.root);
+    recompute();
+    render();
+    return toast(`Set up for ${state.fw.name}.`);
+  }
+  if (d.view) {
+    state.view = d.view; state.album = null;
+    // The new section fades in and rises (style.css), where the browser can.
+    if (document.startViewTransition && !document.hidden && !reduceMotion()) {
+      const vt = document.startViewTransition(render);
+      vt.ready.catch(() => {});   // skipped (a hidden tab, a quick second click): the page still changes
+      return;
+    }
+    return render();
+  }
   if (d.filter) { state.filter = d.filter; return render(); }
   if (d.issueFilter) { state.issueFilter = state.issueFilter === d.issueFilter ? 'all' : d.issueFilter; return render(); }
-  if (d.album) { state.album = d.album; render(); return window.scrollTo(0, 0); }
-  if (d.action === 'back') { state.album = null; return render(); }
+  if (d.album) { state.album = d.album; state.drawerEnter = true; return render(); }
+  if (d.action === 'back') { const k = state.album; state.album = null; render(); return document.querySelector(`[data-album="${CSS.escape(k || '')}"]`)?.focus(); }
   if (d.preset) { state.pattern = d.preset; localStorage.setItem('echo.pattern', state.pattern); updateNaming(); return render(); }
   if (d.edit) return openTagEditor([state.tracks.find((t) => t.id === Number(d.edit))]);
   if (d.editAlbum) {
