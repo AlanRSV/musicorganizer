@@ -22,8 +22,7 @@ const utf8 = (s) => new TextEncoder().encode(s).length;
 
 test('firmwareOf defaults to GILB (the ReChord fork) and knows both', () => {
   assert.equal(firmwareOf('recho').name, 'RECHO');
-  assert.equal(firmwareOf('rechord').cfg, 'GILB.CFG');
-  assert.equal(firmwareOf('rechord').oldCfg, 'RECHORD.CFG', 'the name before the rename, still read');
+  assert.equal(firmwareOf('rechord').cfg, 'GILB.TXT', 'browsers hide .cfg files from pages');
   assert.equal(firmwareOf('nonsense'), FIRMWARES.rechord);
 });
 

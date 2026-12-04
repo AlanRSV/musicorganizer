@@ -5,7 +5,7 @@ A web app for browsing and organizing the music on a **Snowsky Echo Mini** runni
 or any music folder on your computer.
 
 Pick the firmware under **Player firmware** in the sidebar. It's chosen for you when the folder shows
-which one it's for (a `GILB` folder or `GILB.CFG` for GILB, or their names from before the rename, `RECHORD` and `RECHORD.CFG`; `RECHO.CFG` for RECHO). It decides
+which one it's for (a `GILB` folder or `GILB.TXT` for GILB, or their names from before the rename, `RECHORD` and `RECHORD.CFG`; `RECHO.CFG` for RECHO). It decides
 which formats count as playable, where playlists are saved and which settings file is edited.
 
 Everything runs in your browser using the File System Access API. Music files are read and
@@ -30,7 +30,7 @@ changed on your own computer and are never uploaded.
 - **Organize folders:** rename and move files into a pattern such as `{albumartist}/{album}/{track:02} - {title}`, with a full before/after preview, a downloadable change list, and FAT32/exFAT-safe names. On albums with several discs `{track}` gets the disc in front (`2-01`) so disc 2 plays after disc 1. Afterwards every playlist (beside the music, and GILB's `GILB/` folder, including lists made on the player) is pointed at the new paths; nothing else in those files changes.
 - **Playlists:** build playlists by hand: search your music on the left, then drag songs or whole albums into the list on the right (or click **+**). Drag to reorder, Shift or Ctrl-click to move or remove several at once, and undo or redo any change (Ctrl+Z, Ctrl+Y). The playlists already on the player open in the same editor, including the ones made on the player. Lines the app can't follow, such as songs on the SD card, are kept as they are. A bar shows live how close the list is to GILB's limits (2,048 songs, 20 lists including favourites, 299-byte lines, file names under 32 bytes). **Save to player** writes it in one click. RECHO: saved beside the music. GILB: saved in `GILB/` with paths from there (`../Artist/Album/...`); a list from the player keeps its file name. New lists are drafts in the browser until saved. You can also import a Spotify playlist (CSV from [exportify.app](https://exportify.app/)) or paste an `Artist - Title` list: songs that aren't in the folder show as missing, you can download them as a CSV (ready for the Nicotine+ plugin), and they stay in the draft so a later **Rescan** finds them.
 - **Now Playing covers (GILB):** GILB shows an album's cover from a 56×56 `cover56.rgb` file in its folder. Organize → **Make missing covers** makes them from the folder's cover image (`cover`/`folder`/`front`/`album` `.jpg`/`.png`) or the tracks' embedded art, in the browser. When Organize moves an album, its cover goes with it; albums that are split up get new ones.
-- **Player settings:** view and edit `RECHO.CFG` or `GILB.CFG` when the player's root is opened.
+- **Player settings:** view and edit `RECHO.CFG` or `GILB.TXT` when the player's root is opened.
 - **Boot splash (GILB):** on Player settings, drop, paste or pick a picture; it's shown as the player will show it (320 × 170, its 16-bit colour), filled (cropped to the screen) or fitted (black bars), and saved as `GILB/SPLASH.RGB`. GILB shows it while it starts; **Remove splash** goes back to its text splash.
 - **Themes (GILB):** moved to their own site, [GILB's Land](https://gilbs-land-production.up.railway.app/) (2026-12-01): a colour theme and its layout made together, saved to the player in one go. Echo Library's Themes page links there.
 

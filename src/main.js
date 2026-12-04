@@ -1,7 +1,7 @@
 import { updateBuffer } from 'music-metadata';
 import {
   PLAYABLE_EXT, extOf, stemOf, groupAlbums, detectIssues, planMoves, buildPath,
-  formatBytes, formatDuration, formatLabel, sanitizeSegment, FIRMWARES, firmwareOf, isPlayable, naturalCompare,
+  formatBytes, formatDuration, formatLabel, sanitizeSegment, FIRMWARES, firmwareOf, isPlayable, naturalCompare, DATA_DIR,
 } from './rules.js';
 import {
   walk, applyPlan, removeEmptyDirs, readTextFile, writeFileData, ensureWritePermission, moveFile, getDir,
@@ -61,7 +61,8 @@ const state = {
   cleanEmpty: true,
   busy: false,
   cfg: null,
-  cfgFile: '',               // the settings file read: the firmware's, or GILB's old name (RECHORD.CFG)
+  cfgFile: '',               // the settings file read
+  cfgOld: false,             // no settings file but a GILB folder: a GILB from before GILB.TXT (its GILB.CFG is hidden from pages)
   playlists: loadPlaylists(),  // drafts in this browser: { id, name, entries, file? }
   plFiles: null,               // the player's list files (null: not read yet)
   ed: null,                    // the playlist open in the editor
@@ -177,21 +178,22 @@ async function detectFirmware(root) {
   const has = async (name, dir) => {
     try { await (dir ? root.getDirectoryHandle(name) : root.getFileHandle(name)); return true; } catch { return false; }
   };
-  if ((await has('GILB.CFG')) || (await has('GILB', true)) || (await has('RECHORD.CFG')) || (await has('RECHORD', true))) return 'rechord';
+  if ((await has('GILB.TXT')) || (await has('GILB.CFG')) || (await has('GILB', true)) || (await has('RECHORD.CFG')) || (await has('RECHORD', true))) return 'rechord';
   if (await has('RECHO.CFG')) return 'recho';
   return null;
 }
 
-/** The settings file: the firmware's (GILB.CFG), else the one a player not yet started on GILB still has (RECHORD.CFG). */
+/**
+ * The settings file (GILB.TXT). Older GILB kept it in GILB.CFG, which Chromium browsers hide from pages
+ * (getFileHandle throws "Name is not allowed" and the folder listing leaves it out), so it can't be read:
+ * when there is a GILB folder but no GILB.TXT, cfgOld says to update GILB, whose first start renames it.
+ */
 async function readCfg(root) {
   state.cfgFile = state.fw.cfg;
-  let t = await readTextFile(root, state.fw.cfg);
-  if (t == null && state.fw.oldCfg) {
-    const old = await readTextFile(root, state.fw.oldCfg);
-    if (old != null) {
-      t = old;
-      state.cfgFile = state.fw.oldCfg;
-    }
+  const t = await readTextFile(root, state.fw.cfg);
+  state.cfgOld = false;
+  if (t == null && state.fw.id === 'rechord') {
+    try { await root.getDirectoryHandle(DATA_DIR); state.cfgOld = true; } catch { /* not a player */ }
   }
   return t;
 }
@@ -2644,6 +2646,8 @@ function renderSettings() {
     </div>
     ${state.cfg != null
       ? `<label class="sr-only" for="cfg">${state.cfgFile || state.fw.cfg} contents</label><textarea class="input" id="cfg" spellcheck="false">${esc(state.cfg)}</textarea>`
+      : state.cfgOld
+      ? `<div class="card empty">No <span class="mono">GILB.TXT</span> on this player. Your GILB keeps its settings in <span class="mono">GILB.CFG</span>, which browsers hide from web pages. Update GILB and start the player once: it renames the file to <span class="mono">GILB.TXT</span>. Then press Rescan.</div>`
       : `<div class="card empty">No <span class="mono">${state.cfgFile || state.fw.cfg}</span> in this folder. That’s expected for a test folder; it appears when you open the player itself.</div>`}
     ${state.fw.id === 'rechord' && state.cfg != null ? renderAutoEqCard() : ''}
     ${state.fw.id === 'rechord' && state.root ? renderClockCard() + renderSplashCard() : ''}`;

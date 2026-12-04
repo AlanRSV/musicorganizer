@@ -1,7 +1,7 @@
 // Headphone EQ from AutoEq (https://github.com/jaakkopasanen/AutoEq, MIT).
 // AutoEq's "FixedBandEQ" result for a headphone is 10 peaking bands at 31 Hz .. 16 kHz, Q 1.41:
 // exactly GILB's Custom EQ (firmware/coreb/eq_design.c). The player takes whole dB from -12 to +12
-// (GILB.CFG eq_gains=, services/config.c) and works out its own preamp, so the file's is not used.
+// (GILB.TXT eq_gains=, services/config.c) and works out its own preamp, so the file's is not used.
 // Results are fetched from AutoEq's repository when picked, never bundled.
 
 export const AUTOEQ_BASE = 'https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/';
@@ -78,22 +78,22 @@ export function toPlayerGains(gains) {
   return gains.map((g) => Math.max(-GAIN_MAX, Math.min(GAIN_MAX, Math.round(g))) || 0);
 }
 
-/** GILB.CFG with eq=Custom and the gains set; every other line kept as it was. */
+/** GILB.TXT with eq=Custom and the gains set; every other line kept as it was. */
 export function setCfgEq(cfg, gains) {
   return setCfgKeys(cfg, { eq: 'Custom', eq_gains: gains.join(',') });
 }
 
-/** GILB.CFG with eq=Headphone and eq_file=<name> (GILB/EQ/<name>.txt). */
+/** GILB.TXT with eq=Headphone and eq_file=<name> (GILB/EQ/<name>.txt). */
 export function setCfgHeadphone(cfg, name) {
   return setCfgKeys(cfg, { eq: 'Headphone', eq_file: name });
 }
 
-/** GILB.CFG with the EQ off and no file: for when the file in use is deleted. */
+/** GILB.TXT with the EQ off and no file: for when the file in use is deleted. */
 export function setCfgEqOff(cfg) {
   return setCfgKeys(cfg, { eq: 'Off', eq_file: '' });
 }
 
-/** The Headphone file GILB.CFG uses (eq=Headphone and eq_file=), or ''. */
+/** The Headphone file GILB.TXT uses (eq=Headphone and eq_file=), or ''. */
 export function cfgEqFile(cfg) {
   if (!/^\s*eq\s*=\s*Headphone\s*$/mi.test(cfg || '')) return '';
   const m = /^\s*eq_file\s*=\s*(.*?)\s*$/m.exec(cfg || '');
@@ -120,7 +120,7 @@ function setCfgKeys(cfg, want) {
   return out.join('\n');
 }
 
-/** The gains GILB.CFG holds now, or null. */
+/** The gains GILB.TXT holds now, or null. */
 export function cfgGains(cfg) {
   const m = /^\s*eq_gains\s*=\s*(.*)$/m.exec(cfg || '');
   if (!m) return null;

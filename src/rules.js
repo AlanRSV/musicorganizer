@@ -14,14 +14,15 @@ export const OTHER_AUDIO_EXT = new Set(['m4a', 'm4b', 'mp4', 'aac', 'alac', 'ogg
 /**
  * The player firmwares this app knows. RECHO: playlists beside the music, RECHO.CFG, its format and
  * sample-rate limits. GILB (ReChord's fork; before 2026-11-24 its files were RECHORD/ and RECHORD.CFG,
- * which it moves at its first start): playlists in GILB/ (paths from there, "../Artist/..."), GILB.CFG,
+ * which it moves at its first start): playlists in GILB/ (paths from there, "../Artist/..."), GILB.TXT
+ * (GILB.CFG before 2026-12-04: Chromium browsers hide .cfg files from pages, so GILB renames it at its first start),
  * the formats above; no rate limits here (its decoders take what the formats allow).
  */
 export const FIRMWARES = {
   recho: { id: 'recho', name: 'RECHO', playable: PLAYABLE_EXT, cfg: 'RECHO.CFG', listsDir: '',
     limits: { minRate: 8000, maxRate: 192000, maxBits: 24 } },
-  rechord: { id: 'rechord', name: 'GILB', playable: RECHORD_EXT, cfg: 'GILB.CFG', listsDir: 'GILB',
-    oldCfg: 'RECHORD.CFG', oldDir: 'RECHORD',
+  rechord: { id: 'rechord', name: 'GILB', playable: RECHORD_EXT, cfg: 'GILB.TXT', listsDir: 'GILB',
+    oldDir: 'RECHORD',
     limits: null },
 };
 export const firmwareOf = (id) => FIRMWARES[id] || FIRMWARES.rechord;
