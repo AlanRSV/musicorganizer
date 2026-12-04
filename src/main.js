@@ -24,7 +24,7 @@ import { writeTags } from './tagwrite.js';
 import { measure, replayGainPatches, decodeRate } from './loudness.js';
 import { SPLASH_W, SPLASH_H, SPLASH_BYTES, SPLASH_DIR, SPLASH_NAME, rgb565ToRgba, renderSplash } from './splash.js';
 import {
-  AUTOEQ_BASE, AUTOEQ_SITE, BANDS, GAIN_MAX, EQ_DIR, EQ_NAME_MAX, parseIndex, searchIndex, fixedBandUrl, parametricUrl, pageUrl,
+  AUTOEQ_BASE, AUTOEQ_SITE, BANDS, GAIN_MAX, EQ_DIR, EQ_NAME_MAX, EQ_LIST_MAX, parseIndex, searchIndex, fixedBandUrl, parametricUrl, pageUrl,
   parseFixedBand, toPlayerGains, setCfgEq, setCfgHeadphone, parseParametric, toPeakingOnly, response, curveError, freqGrid,
   eqFileName, eqFileText, preampFor,
 } from './autoeq.js';
@@ -2709,7 +2709,7 @@ function aeqShow(p) {
     <div class="aeq-opt">
       <div><b>Headphone EQ file</b> <span class="badge">needs the next GILB</span>
         <div class="faint">${peq
-          ? `AutoEq's own ${peq.filters.length} filters${peq.converted ? `, its bass and treble shelves turned into peaks the player runs` : ''}: within ${peq.max.toFixed(1)} dB of AutoEq's curve.${peq.dropped ? ` ${peq.dropped} filter${peq.dropped === 1 ? '' : 's'} left out (10 at most).` : ''} Saved as <span class="mono">${EQ_DIR}/${esc(p.name)}.txt</span>; the player's EQ is set to Headphone.`
+          ? `AutoEq's own ${peq.filters.length} filters${peq.converted ? `, its bass and treble shelves turned into peaks the player runs` : ''}: within ${peq.max.toFixed(1)} dB of AutoEq's curve.${peq.dropped ? ` ${peq.dropped} filter${peq.dropped === 1 ? '' : 's'} left out (10 at most).` : ''} Saved as <span class="mono">${EQ_DIR}/${esc(p.name)}.txt</span>; the player's EQ is set to Headphone, and its EQ menu lists up to ${EQ_LIST_MAX} of these files.`
           : 'AutoEq has no parametric EQ for this one.'}</div></div>
       ${peq ? `<div class="aeq-row">
         <label class="aeq-name"><span class="sr-only">File name</span><input class="input" id="aeq-name" value="${esc(p.name)}" maxlength="${EQ_NAME_MAX}" spellcheck="false"></label>
@@ -2802,7 +2802,7 @@ function setupAutoEq() {
       state.cfg = text;
       const ta = document.getElementById('cfg');
       if (ta) ta.value = text;
-      status(`Saved: ${what}.`);
+      status(`Saved: ${what}${/[.:]$/.test(what) ? '' : '.'}`);
       return true;
     } catch (e) {
       status(`Couldn't save: ${e.message}`);
@@ -2824,15 +2824,20 @@ function setupAutoEq() {
       p.name = eqFileName(nameIn.value);
       nameIn.value = p.name;
       if (!(await needWrite())) return;
+      let count = 0;
       try {
         const dir = await getDir(state.root, EQ_DIR, true);
         await writeFileData(await dir.getFileHandle(`${p.name}.txt`, { create: true }), eqFileText(p.entry, p.peq.filters, preampFor(p.peq.filters)));
+        for await (const [n, h] of dir.entries()) if (h.kind === 'file' && /\.txt$/i.test(n)) count++;
       } catch (e) {
         status(`Couldn't write ${EQ_DIR}/${p.name}.txt: ${e.message}`);
         return;
       }
-      if (await save(setCfgHeadphone(cfgNow(), p.name), `${EQ_DIR}/${p.name}.txt, EQ set to Headphone`)) {
-        toast(`Saved ${p.name}. A GILB with Headphone EQ picks it up when you eject the player.`, 7000);
+      const many = count > EQ_LIST_MAX
+        ? ` ${EQ_DIR} now holds ${count} files, and the player lists only ${EQ_LIST_MAX}: delete the ones you don't use.`
+        : '';
+      if (await save(setCfgHeadphone(cfgNow(), p.name), `${EQ_DIR}/${p.name}.txt, EQ set to Headphone.${many}`)) {
+        toast(`Saved ${p.name}. A GILB with Headphone EQ picks it up when you eject the player.${many}`, many ? 10000 : 7000);
       }
     });
   }

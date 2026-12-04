@@ -126,9 +126,10 @@ export const EQ_DIR = 'GILB/EQ';
 export const EQ_NAME_MAX = 23;
 export const EQ_FILE_MAX = 1023;
 export const EQ_FILTERS_MAX = 10;
+export const EQ_LIST_MAX = 9;      // GILB's picker lists at most 9 files from GILB/EQ
 const FS = 44100;                  // AutoEq designs at 44.1 kHz
 const FC_MIN = 20, FC_MAX = 18000; // GILB skips bands at or above 0.45 x rate (19.8 kHz at 44.1)
-const Q_MIN = 0.15, Q_MAX = 10;    // GILB's kq = 1/(2Q) in Q30 holds Q down to 0.125 (eq_design.c)
+const Q_MIN = 0.13, Q_MAX = 10;    // as GILB clamps: its kq = 1/(2Q) in Q30 holds Q down to 0.125 (eq_design.c)
 
 /** Equalizer APO text: { preamp, filters: [{ type: 'PK'|'LSC'|'HSC', fc, gain, q }] }. */
 export function parseParametric(text) {

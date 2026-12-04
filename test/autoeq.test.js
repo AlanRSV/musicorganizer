@@ -107,7 +107,7 @@ test('toPeakingOnly replaces the shelves and stays close to the curve', () => {
   const r = toPeakingOnly(filters);
   assert.equal(r.filters.length, 10);
   assert.equal(r.converted, 2);
-  assert.ok(r.filters.every((f) => f.type === 'PK' && f.q >= 0.15 && f.q <= 10 && Math.abs(f.gain) <= 12 && f.fc >= 20 && f.fc <= 18000));
+  assert.ok(r.filters.every((f) => f.type === 'PK' && f.q >= 0.13 && f.q <= 10 && Math.abs(f.gain) <= 12 && f.fc >= 20 && f.fc <= 18000));
   assert.ok(r.max < 1, `max ${r.max}`);
   assert.ok(r.rms < 0.4, `rms ${r.rms}`);
   // The kept peaks are unchanged.
