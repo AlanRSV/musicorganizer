@@ -2603,7 +2603,7 @@ function renderHealth() {
   return `
     <div class="head"><div><h1>Library health</h1>
       <div class="sub">${total ? `${fmtNum(total)} thing${total === 1 ? '' : 's'} to look at in ${fmtNum(state.tracks.length)} files. Fixes are written to the files on the player.` : `All ${fmtNum(state.tracks.length)} files look fine.`}</div></div>
-      <div class="tools"><button class="btn" data-action="batch-tags">Check tags online${flaggedForTagCheck().length ? ` (${flaggedForTagCheck().length})` : '…'}</button>
+      <div class="tools">${autoFixGroups().length ? `<button class="btn primary" data-action="fix-all">Fix all… (${fmtNum(autoFixGroups().reduce((s, g) => s + g.items.length, 0))})</button>` : ''}<button class="btn" data-action="batch-tags">Check tags online${flaggedForTagCheck().length ? ` (${flaggedForTagCheck().length})` : '…'}</button>
         <button class="btn" data-action="replaygain" title="Measure loudness so every song plays at the same level (GILB: Settings › Playback › ReplayGain)">ReplayGain${albumsNeedingRg().length ? ` (${albumsNeedingRg().length})` : '…'}</button></div></div>
     <div class="stats">${Object.entries(KINDS).map(([k, v]) => `
       <button class="stat${counts[k] ? '' : ' zero'}" data-issue-filter="${k}" aria-pressed="${state.issueFilter === k}" style="--kc:${v.color}">
@@ -2962,6 +2962,7 @@ app.addEventListener('click', async (e) => {
   if (d.action === 'find-covers') return openBatchCoverDialog();
   if (d.action === 'find-lyrics') return openLyricsDialog(state.tracks, 'all songs');
   if (d.action === 'batch-tags') return openBatchTagCheck();
+  if (d.action === 'fix-all') return openFixAll();
   if (d.action === 'replaygain') return openReplayGainDialog(state.albums, 'all albums');
   if (d.action === 'set-clock') return setPlayerClock();
   if (d.rgAlbum) {
@@ -3141,6 +3142,145 @@ async function fixNaming(n) {
     }
     await scan(state.root);
   }
+}
+
+/** The health fixes that need no choices, grouped for "Fix all". */
+function autoFixGroups() {
+  const tagFix = (type) => state.naming.filter((n) => n.type === type && n.album.tracks.some(taggable));
+  const renames = tagFix('split');
+  const editions = tagFix('edition');
+  const files = (list) => {
+    const n = list.reduce((s, x) => s + x.album.tracks.filter(taggable).length, 0);
+    return `${fmtNum(n)} file${n === 1 ? '’s' : 's’'}`;
+  };
+  const reorder = state.issues.filter((i) => i.kind === 'out-of-order' && !i.tagCheck && i.to && i.to !== i.track.path);
+  const aside = state.issues.filter((i) => i.kind === 'unplayable' && !playable(i.track));
+  const dupes = state.issues.filter((i) => i.kind === 'duplicate');
+  const leftovers = state.naming.filter((n) => n.type === 'leftover');
+  return [
+    { id: 'rename', on: true, items: renames, label: `Rename ${renames.length} album${renames.length === 1 ? '' : 's'} to their main name`, sub: `joins albums split under two names (${files(renames)} album tag)`, list: renames.map((n) => `${n.album.title}  →  ${n.target}`) },
+    { id: 'editions', on: false, items: editions, label: `Drop the edition note from ${editions.length} album name${editions.length === 1 ? '' : 's'}`, sub: `optional, e.g. “(Deluxe Edition)” (${files(editions)} album tag)`, list: editions.map((n) => `${n.album.title}  →  ${n.target}`) },
+    { id: 'reorder', on: true, items: reorder, label: `Rename ${reorder.length} file${reorder.length === 1 ? '' : 's'} to match track numbers`, sub: 'so they play in order' },
+    { id: 'aside', on: true, items: aside, label: `Move ${aside.length} unplayable file${aside.length === 1 ? '' : 's'} to _Unsupported`, sub: 'nothing is deleted' },
+    { id: 'dupes', on: false, danger: true, items: dupes, label: `Delete ${dupes.length} duplicate cop${dupes.length === 1 ? 'y' : 'ies'}`, sub: 'the other copy of each song stays', list: dupes.map((i) => `${i.track.path}  (keeps ${i.other.path})`) },
+    { id: 'leftovers', on: false, danger: true, items: leftovers, label: `Delete ${leftovers.length} leftover folder${leftovers.length === 1 ? '' : 's'}`, sub: 'folders with no music left in them', list: leftovers.map((n) => `${n.path}  (${n.files.length} file${n.files.length === 1 ? '' : 's'})`) },
+  ].filter((g) => g.items.length);
+}
+
+function openFixAll() {
+  const groups = autoFixGroups();
+  const manual = {
+    tags: state.issues.filter((i) => i.kind === 'missing-tags').length,
+    online: state.naming.filter((n) => n.type === 'compilation' || n.type === 'releases').length + state.issues.filter((i) => i.kind === 'out-of-order' && i.tagCheck).length,
+    organize: state.naming.filter((n) => n.type === 'unorganized').length,
+  };
+  const left = [
+    manual.online && `${manual.online} need Check tags online`,
+    manual.organize && `${manual.organize} need Organize folders`,
+    manual.tags && `${manual.tags} need their tags typed in`,
+  ].filter(Boolean);
+  dialog.classList.remove('wide');
+  dialog.onclose = null;
+  dialog.onpaste = null;
+  dialog.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+      <h2 id="tag-dialog-title">Fix all</h2>
+      ${groups.length ? `<div class="fixall">${groups.map((g) => `
+        <label class="fa-row${g.danger ? ' danger' : ''}"><input type="checkbox" data-fa="${g.id}"${g.on ? ' checked' : ''}>
+          <span><b>${esc(g.label)}</b><span class="faint">${esc(g.sub)}</span>
+          ${g.list ? `<details><summary class="faint">Show which</summary><div class="mono fa-list">${g.list.slice(0, 200).map(esc).join('<br>')}${g.list.length > 200 ? `<br>…and ${g.list.length - 200} more` : ''}</div></details>` : ''}</span></label>`).join('')}</div>`
+      : '<div>Nothing here can be fixed automatically.</div>'}
+      ${left.length ? `<div class="faint" style="font-size:13px">Not covered here: ${left.join(', ')}. Their buttons stay in the list.</div>` : ''}
+      <div class="progress" id="fa-progress" hidden><div style="width:0%"></div></div>
+      <div class="faint" id="fa-status" style="font-size:13px"></div>
+      <div class="actions">
+        <button type="button" class="btn" id="fa-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="fa-go"${groups.length ? '' : ' disabled'}>Fix</button>
+      </div>
+    </div>`;
+  const q = (s) => dialog.querySelector(s);
+  const picked = () => groups.filter((g) => q(`[data-fa="${g.id}"]`).checked);
+  const update = () => {
+    const n = picked().reduce((s, g) => s + g.items.length, 0);
+    q('#fa-go').disabled = !n;
+    q('#fa-go').textContent = n ? `Fix ${fmtNum(n)}` : 'Fix';
+  };
+  dialog.querySelectorAll('[data-fa]').forEach((c) => c.addEventListener('change', update));
+  update();
+  q('#fa-cancel').onclick = () => dialog.close();
+  q('#fa-go').onclick = async () => {
+    const use = new Set(picked().map((g) => g.id));
+    const del = groups.filter((g) => g.danger && use.has(g.id));
+    if (del.length && !confirm(`${del.map((g) => g.label).join(' and ')}? This can’t be undone.`)) return;
+    if (!(await needWrite())) return;
+    dialog.querySelectorAll('input, button').forEach((el) => { el.disabled = true; });
+    q('#fa-progress').hidden = false;
+    const res = await runFixAll(groups.filter((g) => use.has(g.id)), (done, total, what) => {
+      q('#fa-progress').firstElementChild.style.width = `${Math.round((done / total) * 100)}%`;
+      q('#fa-status').textContent = what;
+    });
+    dialog.close();
+    await scan(state.root);
+    const parts = [
+      res.renamed && `${res.renamed} album${res.renamed === 1 ? '' : 's'} renamed`,
+      res.moved && `${res.moved} file${res.moved === 1 ? '' : 's'} moved or renamed`,
+      res.deleted && `${res.deleted} cop${res.deleted === 1 ? 'y' : 'ies'} deleted`,
+      res.folders && `${res.folders} folder${res.folders === 1 ? '' : 's'} deleted`,
+    ].filter(Boolean);
+    toast(`${parts.join(', ') || 'Nothing changed'}${res.failed.length ? `. ${res.failed.length} failed (see console)` : '.'}${res.renamed ? ' Run Organize folders to merge the renamed albums.' : ''}`, 8000);
+    if (res.failed.length) console.error('fix all failed', res.failed);
+  };
+  dialog.showModal();
+}
+
+/** Runs the picked groups: deletes first, then tag writes, then moves (moves change handles). */
+async function runFixAll(groups, onStep) {
+  const by = Object.fromEntries(groups.map((g) => [g.id, g.items]));
+  const res = { renamed: 0, moved: 0, deleted: 0, folders: 0, failed: [] };
+  const gone = new Set();   // paths deleted in this run
+  const total = (by.dupes?.length || 0) + (by.rename?.length || 0) + (by.editions?.length || 0) + (by.reorder?.length || 0) + (by.aside?.length || 0) + (by.leftovers?.length || 0);
+  let n = 0;
+  const step = (what) => onStep(++n, total, what);
+  for (const i of by.dupes || []) {
+    const t = i.track;
+    try {
+      if (!gone.has(t.path) && !gone.has(i.other.path)) { await t.parent.removeEntry(t.name); gone.add(t.path); res.deleted++; }
+    } catch (e) { res.failed.push({ path: t.path, error: e.message }); }
+    step(`Deleting ${t.name}`);
+  }
+  for (const nm of [...(by.rename || []), ...(by.editions || [])]) {
+    let ok = 0;
+    for (const t of nm.album.tracks.filter(taggable)) {
+      if (gone.has(t.path)) continue;
+      try {
+        await writeFileData(t.handle, await writeTags(await t.handle.getFile(), { album: nm.target }));
+        ok++;
+      } catch (e) { res.failed.push({ path: t.path, error: e.message }); }
+    }
+    if (ok) res.renamed++;
+    step(`Renaming ${nm.album.title}`);
+  }
+  const plan = [
+    ...(by.reorder || []).map((i) => ({ track: i.track, from: i.track.path, to: i.to })),
+    ...(by.aside || []).map((i) => ({ track: i.track, from: i.track.path, to: `_Unsupported/${i.track.name}` })),
+  ].filter((m) => !gone.has(m.from));
+  if (plan.length) {
+    const base = n;
+    const { done, failed } = await applyPlan(state.root, plan, (k) => onStep(base + k, total, 'Moving files'));
+    n = base + plan.length;
+    res.moved = done.length;
+    res.failed.push(...failed.map((f) => ({ path: f.from, error: f.error })));
+  }
+  for (const l of by.leftovers || []) {
+    try {
+      const slash = l.path.lastIndexOf('/');
+      const parent = await getDir(state.root, slash >= 0 ? l.path.slice(0, slash) : '');
+      await parent.removeEntry(l.path.slice(slash + 1), { recursive: true });
+      res.folders++;
+    } catch (e) { res.failed.push({ path: l.path, error: e.message }); }
+    step(`Deleting ${l.path}`);
+  }
+  return res;
 }
 
 async function saveCfg() {
