@@ -25,7 +25,7 @@ import { measure, replayGainPatches, decodeRate } from './loudness.js';
 import { SPLASH_W, SPLASH_H, SPLASH_BYTES, SPLASH_DIR, SPLASH_NAME, rgb565ToRgba, renderSplash } from './splash.js';
 import {
   AUTOEQ_BASE, AUTOEQ_SITE, BANDS, GAIN_MAX, EQ_DIR, EQ_NAME_MAX, EQ_LIST_MAX, parseIndex, searchIndex, fixedBandUrl, parametricUrl, pageUrl,
-  parseFixedBand, toPlayerGains, setCfgEq, setCfgHeadphone, parseParametric, toPeakingOnly, response, curveError, freqGrid,
+  parseFixedBand, toPlayerGains, setCfgEq, setCfgHeadphone, parseParametric, toPeakingOnly, fewerFilters, EQ_FILTERS_DEFAULT, response, curveError, freqGrid,
   eqFileName, eqFileText, preampFor, setCfgEqOff, cfgEqFile,
 } from './autoeq.js';
 import { TIME_DIR, TIME_NAME, timeFileText } from './playerclock.js';
@@ -2742,7 +2742,7 @@ function aeqShow(p) {
     <div class="aeq-opt">
       <div><b>Headphone EQ file</b> <span class="badge">needs the next GILB</span>
         <div class="faint">${peq
-          ? `AutoEq's own ${peq.filters.length} filters${peq.converted ? `, its bass and treble shelves turned into peaks the player runs` : ''}: within ${peq.max.toFixed(1)} dB of AutoEq's curve.${peq.dropped ? ` ${peq.dropped} filter${peq.dropped === 1 ? '' : 's'} left out (10 at most).` : ''} Saved as <span class="mono">${EQ_DIR}/${esc(p.name)}.txt</span>; the player's EQ is set to Headphone, and its EQ menu lists up to ${EQ_LIST_MAX} of these files.`
+          ? `${peq.removed ? `AutoEq's ${peq.from} filters refitted as ${peq.filters.length} peaks` : `AutoEq's own ${peq.filters.length} filters`}${peq.converted ? `, its bass and treble shelves turned into peaks the player runs` : ''}: within ${peq.max.toFixed(1)} dB of AutoEq's curve. ${EQ_FILTERS_DEFAULT} at most, so 24-bit/192 kHz tracks keep the EQ (with more, the player turns it off on them). Saved as <span class="mono">${EQ_DIR}/${esc(p.name)}.txt</span>; the player's EQ is set to Headphone, and its EQ menu lists up to ${EQ_LIST_MAX} of these files.`
           : 'AutoEq has no parametric EQ for this one.'}</div></div>
       ${peq ? `<div class="aeq-row">
         <label class="aeq-name"><span class="sr-only">File name</span><input class="input" id="aeq-name" value="${esc(p.name)}" maxlength="${EQ_NAME_MAX}" spellcheck="false"></label>
@@ -2812,7 +2812,12 @@ function setupAutoEq() {
       let peq = null, fixed = null;
       if (peqText) {
         const orig = parseParametric(peqText).filters;
-        peq = { ...toPeakingOnly(orig), orig };
+        const conv = toPeakingOnly(orig);
+        if (conv.filters.length > EQ_FILTERS_DEFAULT) {
+          status(`Fitting ${entry.name} to ${EQ_FILTERS_DEFAULT} filters…`);
+          await new Promise((r) => setTimeout(r, 30));   // let the status paint: the fit takes about a second
+        }
+        peq = { ...conv, ...fewerFilters(conv.filters, orig), from: orig.length, orig };
       }
       if (fixedText) {
         const { gains: raw } = parseFixedBand(fixedText);

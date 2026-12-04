@@ -27,7 +27,7 @@ export function parseIndex(text) {
   return out;
 }
 
-const norm = (s) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const norm = (s) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/['’]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 
 /** Every word must appear in the name; names that start with the query come first. */
 export function searchIndex(list, query, limit = 40) {
@@ -297,6 +297,75 @@ export function toPeakingOnly(filters) {
   const out = [...keep, ...unpack(best.x).map(tidy)].slice(0, EQ_FILTERS_MAX);
   const { rms, max } = curveError(target, response(out, freqs));
   return { filters: out, rms, max, converted: conv.length, dropped };
+}
+
+/** Mean squared error to a target curve (flat offset removed), plus penalties outside GILB's limits. */
+function fitCost(target, freqs) {
+  return (x) => {
+    const fs = unpackPeaks(x);
+    let pen = 0;
+    for (const f of fs) {
+      if (f.fc < FC_MIN) pen += ((FC_MIN - f.fc) / 5) ** 2;
+      if (f.fc > FC_MAX) pen += ((f.fc - FC_MAX) / 100) ** 2;
+      if (Math.abs(f.gain) > 12) pen += (Math.abs(f.gain) - 12) ** 2 * 10;
+      if (f.q < Q_MIN) pen += ((Q_MIN - f.q) * 100) ** 2;
+      if (f.q > Q_MAX) pen += (f.q - Q_MAX) ** 2;
+    }
+    const r = response(fs, freqs);
+    let mean = 0;
+    for (let i = 0; i < r.length; i++) mean += target[i] - r[i];
+    mean /= r.length;
+    let sq = 0;
+    for (let i = 0; i < r.length; i++) { const d = target[i] - r[i] - mean; sq += d * d; }
+    return sq / r.length + pen;
+  };
+}
+const packPeaks = (fs) => fs.flatMap((f) => [Math.log2(f.fc), f.gain, Math.log2(f.q)]);
+const unpackPeaks = (x) => Array.from({ length: x.length / 3 }, (_, k) => ({ type: 'PK', fc: 2 ** x[3 * k], gain: x[3 * k + 1], q: 2 ** x[3 * k + 2] }));
+
+/** All the filters refitted together, from where they are, then a filter at a time. */
+function refit(fs, target, freqs, rounds = 2) {
+  const cost = fitCost(target, freqs);
+  let x = packPeaks(fs);
+  for (let round = 0; round < rounds; round++) {
+    x = minimize(cost, x, x.map((_, j) => (j % 3 === 1 ? 1 : 0.3)), 300 * fs.length);
+    // One filter at a time, the others held: Nelder-Mead does well on 3 numbers.
+    // The others' curve is worked out once, so each step computes one filter.
+    for (let k = 0; k < fs.length; k++) {
+      const rest = response(unpackPeaks([...x.slice(0, 3 * k), ...x.slice(3 * k + 3)]), freqs);
+      const part = fitCost(target.map((t, i) => t - rest[i]), freqs);
+      const y = minimize(part, x.slice(3 * k, 3 * k + 3), [0.3, 1, 0.3], 300);
+      x = [...x.slice(0, 3 * k), ...y, ...x.slice(3 * k + 3)];
+    }
+  }
+  return unpackPeaks(x);
+}
+
+/** How many filters a Headphone file gets: GILB can run 7 on a 24-bit/192 kHz track, 10 only below that. */
+export const EQ_FILTERS_DEFAULT = 7;
+
+/**
+ * Peaking filters down to at most n, as close to the curve of `orig` (AutoEq's own filters) as n
+ * allow: the one that matters least goes, the rest are refitted, until n are left.
+ * Returns { filters, rms, max, removed } (errors in dB against orig's curve, after rounding).
+ */
+export function fewerFilters(peaks, orig, n = EQ_FILTERS_DEFAULT) {
+  const freqs = freqGrid(), fit = freqGrid(64);   // fitted on a coarser grid: the curves are smooth
+  const target = response(orig, freqs), fitTarget = response(orig, fit);
+  let fs = peaks.map((f) => ({ ...f }));
+  const err = (list) => fitCost(fitTarget, fit)(packPeaks(list));
+  while (fs.length > n) {
+    let bestK = 0, bestV = Infinity;
+    for (let k = 0; k < fs.length; k++) {
+      const v = err(fs.filter((_, i) => i !== k));
+      if (v < bestV) { bestV = v; bestK = k; }
+    }
+    fs = refit(fs.filter((_, i) => i !== bestK), fitTarget, fit, 1);
+  }
+  const removed = peaks.length - fs.length;
+  const out = (removed ? refit(fs, fitTarget, fit) : fs).map(tidy);
+  const { rms, max } = curveError(target, response(out, freqs));
+  return { filters: out, rms, max, removed };
 }
 
 /** A name the player's file system and GILB's picker take: GILB/EQ/<name>.txt. */

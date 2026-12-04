@@ -168,3 +168,27 @@ test('cfgEqFile reads the Headphone file only when eq=Headphone', () => {
 test('setCfgEqOff turns the EQ off and clears the file', () => {
   assert.equal(setCfgEqOff('eq=Headphone\neq_file=HD 650\nclock=24\n'), 'eq=Off\neq_file=\nclock=24\n');
 });
+
+import { fewerFilters, EQ_FILTERS_DEFAULT } from '../src/autoeq.js';
+
+test('fewerFilters refits down to 7 peaks and stays close to the curve', () => {
+  const { filters: orig } = parseParametric(HD650_PEQ);
+  const ten = toPeakingOnly(orig).filters;
+  const r = fewerFilters(ten, orig);
+  assert.equal(EQ_FILTERS_DEFAULT, 7);
+  assert.equal(r.filters.length, 7);
+  assert.equal(r.removed, 3);
+  assert.ok(r.filters.every((f) => f.type === 'PK' && f.q >= 0.13 && f.q <= 10 && Math.abs(f.gain) <= 12 && f.fc >= 20 && f.fc <= 18000));
+  assert.ok(r.max < 1.5, `max ${r.max}`);
+  assert.ok(r.rms < 0.4, `rms ${r.rms}`);
+  // Already few enough: kept as they are.
+  const few = fewerFilters(ten.slice(0, 5), orig);
+  assert.equal(few.removed, 0);
+  assert.deepEqual(few.filters, ten.slice(0, 5));
+});
+
+test('searchIndex ignores apostrophes', () => {
+  const list = parseIndex("- [TANGZU Wan'er S.G](./crinacle/711%20in-ear/TANGZU%20Wan'er%20S.G)\n");
+  assert.deepEqual(searchIndex(list, 'waner').map((e) => e.name), ["TANGZU Wan'er S.G"]);
+  assert.deepEqual(searchIndex(list, "wan'er s.g").map((e) => e.name), ["TANGZU Wan'er S.G"]);
+});
