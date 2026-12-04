@@ -23,6 +23,11 @@ import { folderFor } from './handles.js';
 import { writeTags } from './tagwrite.js';
 import { measure, replayGainPatches, decodeRate } from './loudness.js';
 import { SPLASH_W, SPLASH_H, SPLASH_BYTES, SPLASH_DIR, SPLASH_NAME, rgb565ToRgba, renderSplash } from './splash.js';
+import {
+  AUTOEQ_BASE, AUTOEQ_SITE, BANDS, GAIN_MAX, EQ_DIR, EQ_NAME_MAX, parseIndex, searchIndex, fixedBandUrl, parametricUrl, pageUrl,
+  parseFixedBand, toPlayerGains, setCfgEq, setCfgHeadphone, parseParametric, toPeakingOnly, response, curveError, freqGrid,
+  eqFileName, eqFileText, preampFor,
+} from './autoeq.js';
 import { TIME_DIR, TIME_NAME, timeFileText } from './playerclock.js';
 const GILBS_LAND = 'https://gilbs-land-production.up.railway.app/';   // themes and layouts live there now
 
@@ -2638,10 +2643,200 @@ function renderSettings() {
       ${state.cfg != null ? `<div class="tools"><button class="btn primary" data-action="save-cfg">Save to player</button></div>` : ''}
     </div>
     ${state.cfg != null
-      ? `<label class="sr-only" for="cfg">${state.cfgFile || state.fw.cfg} contents</label><textarea class="input" id="cfg" spellcheck="false">${esc(state.cfg)}</textarea>
-         <p class="faint" style="margin:0;font-size:13px">A visual EQ editor comes next, once we’ve seen a real ${state.cfgFile || state.fw.cfg} from your player.</p>`
+      ? `<label class="sr-only" for="cfg">${state.cfgFile || state.fw.cfg} contents</label><textarea class="input" id="cfg" spellcheck="false">${esc(state.cfg)}</textarea>`
       : `<div class="card empty">No <span class="mono">${state.cfgFile || state.fw.cfg}</span> in this folder. That’s expected for a test folder; it appears when you open the player itself.</div>`}
+    ${state.fw.id === 'rechord' && state.cfg != null ? renderAutoEqCard() : ''}
     ${state.fw.id === 'rechord' && state.root ? renderClockCard() + renderSplashCard() : ''}`;
+}
+
+// ----- Headphone EQ from AutoEq (src/autoeq.js) -----
+// pick: { entry, fixed: { raw, gains } | null, peq: { filters, rms, max, converted, dropped, orig } | null, name }
+const aeq = { list: null, loading: null, query: '', pick: null, status: '' };
+
+function aeqCustomFilters(gains) {
+  return BANDS.map((fc, i) => ({ type: 'PK', fc, gain: gains[i], q: 1.41 }));
+}
+
+/** AutoEq's curve, the Headphone EQ file's and the Custom EQ's, flat offsets removed. */
+function aeqPlot(p) {
+  const W = 600, H = 200, L = 34, R = 8, T = 10, B = 22;
+  const freqs = freqGrid(140);
+  const x = (hz) => L + ((Math.log10(hz) - Math.log10(20)) / 3) * (W - L - R);
+  const lines = [];
+  const add = (cls, filters, label) => {
+    const r = Array.from(response(filters, freqs));
+    const m = r.reduce((s, v) => s + v, 0) / r.length;
+    lines.push({ cls, label, r: r.map((v) => v - m) });
+  };
+  if (p?.peq) add('orig', p.peq.orig, 'AutoEq');
+  if (p?.peq) add('file', p.peq.filters, 'Headphone EQ file');
+  if (p?.fixed) add('cust', aeqCustomFilters(p.fixed.gains), 'Custom EQ');
+  const top = Math.max(6, Math.ceil(Math.max(0, ...lines.flatMap((l) => l.r.map(Math.abs))) / 3) * 3);
+  const y = (db) => T + ((top - db) / (2 * top)) * (H - T - B);
+  const grid = [100, 1000, 10000].map((hz) => `<line class="g" x1="${x(hz)}" x2="${x(hz)}" y1="${T}" y2="${H - B}"/><text x="${x(hz)}" y="${H - 6}" text-anchor="middle">${hz >= 1000 ? `${hz / 1000}k` : hz}</text>`).join('')
+    + [top, 0, -top].map((db) => `<line class="g${db ? '' : ' z'}" x1="${L}" x2="${W - R}" y1="${y(db)}" y2="${y(db)}"/><text x="${L - 6}" y="${y(db) + 4}" text-anchor="end">${db > 0 ? '+' : ''}${db}</text>`).join('');
+  const paths = lines.map((l) => `<path class="${l.cls}" d="${l.r.map((v, i) => `${i ? 'L' : 'M'}${x(freqs[i]).toFixed(1)},${y(v).toFixed(1)}`).join('')}"/>`).join('');
+  return `<svg class="aeq-plot" viewBox="0 0 ${W} ${H}" role="img" aria-label="${p ? `EQ curves for ${esc(p.entry.name)}` : 'No headphones picked'}">${grid}${paths}</svg>
+    <div class="aeq-legend">${lines.map((l) => `<span class="${l.cls}">${l.label}</span>`).join('')}</div>`;
+}
+
+function renderAutoEqCard() {
+  const p = aeq.pick;
+  return `
+    <div class="card aeq">
+      <div><b>Headphone EQ</b>
+        <div class="faint" style="font-size:13px">Find your headphones or earphones and the player corrects them, from
+          <a href="${AUTOEQ_SITE}" target="_blank" rel="noopener">AutoEq</a>'s measurements. GILB sets its own level so nothing clips, so it may play a little quieter.</div></div>
+      <div class="aeq-grid">
+        <div class="aeq-find">
+          <label class="sr-only" for="aeq-q">Search headphones</label>
+          <input class="input" id="aeq-q" type="search" placeholder="${aeq.list ? `Search ${fmtNum(aeq.list.length)} headphones…` : 'Search headphones, e.g. HD 650'}" value="${esc(aeq.query)}" autocomplete="off" spellcheck="false">
+          <div class="aeq-results" id="aeq-results" role="listbox" aria-label="Headphones"></div>
+        </div>
+        <div class="aeq-show" id="aeq-show">${aeqShow(p)}</div>
+      </div>
+    </div>`;
+}
+
+function aeqShow(p) {
+  if (!p) return `<div class="label">Nothing picked yet</div>${aeqPlot(null)}<div class="faint" id="aeq-status" style="font-size:13px;min-height:1em">${esc(aeq.status)}</div>`;
+  const e = p.entry;
+  const peq = p.peq;
+  return `
+    <div class="label">${esc(e.name)}</div>
+    ${aeqPlot(p)}
+    <div class="faint" style="font-size:12px">Measured by ${esc(e.source)} (${esc(e.rig)}). <a href="${pageUrl(e)}" target="_blank" rel="noopener">AutoEq's page</a></div>
+    <div class="aeq-opt">
+      <div><b>Headphone EQ file</b> <span class="badge">needs the next GILB</span>
+        <div class="faint">${peq
+          ? `AutoEq's own ${peq.filters.length} filters${peq.converted ? `, its bass and treble shelves turned into peaks the player runs` : ''}: within ${peq.max.toFixed(1)} dB of AutoEq's curve.${peq.dropped ? ` ${peq.dropped} filter${peq.dropped === 1 ? '' : 's'} left out (10 at most).` : ''} Saved as <span class="mono">${EQ_DIR}/${esc(p.name)}.txt</span>; the player's EQ is set to Headphone.`
+          : 'AutoEq has no parametric EQ for this one.'}</div></div>
+      ${peq ? `<div class="aeq-row">
+        <label class="aeq-name"><span class="sr-only">File name</span><input class="input" id="aeq-name" value="${esc(p.name)}" maxlength="${EQ_NAME_MAX}" spellcheck="false"></label>
+        <button type="button" class="btn primary" id="aeq-file">Save to player</button></div>` : ''}
+    </div>
+    <div class="aeq-opt">
+      <div><b>Custom EQ</b> <span class="faint">works with today's GILB</span>
+        <div class="faint">${p.fixed
+          ? `AutoEq's 10-band version, on the same bands as the player's Custom EQ, rounded to whole dB${peq ? `: within ${p.fixed.max.toFixed(1)} dB of AutoEq's curve` : ''}.`
+          : 'AutoEq has no 10-band EQ for this one.'}</div></div>
+      ${p.fixed ? `<div><button type="button" class="btn" id="aeq-apply">Use as Custom EQ</button></div>` : ''}
+    </div>
+    <div class="faint" id="aeq-status" style="font-size:13px;min-height:1em">${esc(aeq.status)}</div>`;
+}
+
+async function aeqLoadIndex() {
+  if (aeq.list) return aeq.list;
+  aeq.loading ||= fetch(`${AUTOEQ_BASE}README.md`).then((r) => {
+    if (!r.ok) throw new Error(`AutoEq answered ${r.status}`);
+    return r.text();
+  }).then((t) => { aeq.list = parseIndex(t); return aeq.list; })
+    .catch((e) => { aeq.loading = null; throw e; });
+  return aeq.loading;
+}
+
+async function aeqGet(url) {
+  const r = await fetch(url);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`AutoEq answered ${r.status}`);
+  return r.text();
+}
+
+function setupAutoEq() {
+  const q = document.getElementById('aeq-q');
+  if (!q) return;
+  const box = document.getElementById('aeq-results');
+  const status = (t) => { aeq.status = t; const s = document.getElementById('aeq-status'); if (s) s.textContent = t; };
+  const show = () => {
+    if (!aeq.query.trim()) { box.innerHTML = ''; return; }
+    if (!aeq.list) { box.innerHTML = '<div class="faint aeq-note">Loading AutoEq’s list…</div>'; return; }
+    const hits = searchIndex(aeq.list, aeq.query, 40);
+    box.innerHTML = hits.length
+      ? hits.map((e) => `<button type="button" class="aeq-hit" role="option" data-aeq="${aeq.list.indexOf(e)}" aria-selected="${aeq.pick?.entry === e}">
+          <span>${esc(e.name)}</span><span class="faint">${esc(e.source)} · ${esc(e.rig)}</span></button>`).join('')
+      : '<div class="faint aeq-note">No headphones by that name in AutoEq’s list.</div>';
+  };
+  const load = () => aeqLoadIndex().then(() => {
+    q.placeholder = `Search ${fmtNum(aeq.list.length)} headphones…`;
+    show();
+  }).catch((e) => status(`Couldn't load AutoEq's list: ${e.message}`));
+  const redraw = () => {
+    document.getElementById('aeq-show').innerHTML = aeqShow(aeq.pick);
+    wire();
+  };
+  q.addEventListener('focus', load, { once: true });
+  q.addEventListener('input', () => { aeq.query = q.value; show(); if (!aeq.list) load(); });
+  if (aeq.query) load();
+  box.addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-aeq]');
+    if (!b) return;
+    const entry = aeq.list[Number(b.dataset.aeq)];
+    box.querySelectorAll('[data-aeq]').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
+    status(`Getting ${entry.name}…`);
+    try {
+      const [fixedText, peqText] = await Promise.all([aeqGet(fixedBandUrl(entry)), aeqGet(parametricUrl(entry))]);
+      if (!fixedText && !peqText) throw new Error('AutoEq has no EQ files for this one');
+      let peq = null, fixed = null;
+      if (peqText) {
+        const orig = parseParametric(peqText).filters;
+        peq = { ...toPeakingOnly(orig), orig };
+      }
+      if (fixedText) {
+        const { gains: raw } = parseFixedBand(fixedText);
+        fixed = { raw, gains: toPlayerGains(raw), max: 0 };
+        if (peq) fixed.max = curveError(response(peq.orig), response(aeqCustomFilters(fixed.gains))).max;
+      }
+      aeq.pick = { entry, fixed, peq, name: eqFileName(entry.name) };
+      aeq.status = fixed && fixed.raw.some((g) => Math.abs(g) > GAIN_MAX + 0.5) ? `Some Custom EQ bands go past ±${GAIN_MAX} dB; the player stops at ${GAIN_MAX}.` : '';
+    } catch (e) {
+      status(`Couldn't get ${entry.name}: ${e.message}`);
+      return;
+    }
+    redraw();
+  });
+  const save = async (text, what) => {
+    if (!(await needWrite())) return false;
+    try {
+      const h = await state.root.getFileHandle(state.cfgFile || state.fw.cfg);
+      await writeFileData(h, text);
+      state.cfg = text;
+      const ta = document.getElementById('cfg');
+      if (ta) ta.value = text;
+      status(`Saved: ${what}.`);
+      return true;
+    } catch (e) {
+      status(`Couldn't save: ${e.message}`);
+      return false;
+    }
+  };
+  const cfgNow = () => document.getElementById('cfg')?.value ?? state.cfg;
+  function wire() {
+    document.getElementById('aeq-apply')?.addEventListener('click', async () => {
+      const p = aeq.pick;
+      if (await save(setCfgEq(cfgNow(), p.fixed.gains), `Custom EQ set for ${p.entry.name}`)) {
+        toast(`EQ set for ${p.entry.name}. Eject the player: it reads the new settings when it leaves USB mode.`, 7000);
+      }
+    });
+    const nameIn = document.getElementById('aeq-name');
+    nameIn?.addEventListener('change', () => { aeq.pick.name = eqFileName(nameIn.value); nameIn.value = aeq.pick.name; });
+    document.getElementById('aeq-file')?.addEventListener('click', async () => {
+      const p = aeq.pick;
+      p.name = eqFileName(nameIn.value);
+      nameIn.value = p.name;
+      if (!(await needWrite())) return;
+      try {
+        const dir = await getDir(state.root, EQ_DIR, true);
+        await writeFileData(await dir.getFileHandle(`${p.name}.txt`, { create: true }), eqFileText(p.entry, p.peq.filters, preampFor(p.peq.filters)));
+      } catch (e) {
+        status(`Couldn't write ${EQ_DIR}/${p.name}.txt: ${e.message}`);
+        return;
+      }
+      if (await save(setCfgHeadphone(cfgNow(), p.name), `${EQ_DIR}/${p.name}.txt, EQ set to Headphone`)) {
+        toast(`Saved ${p.name}. A GILB with Headphone EQ picks it up when you eject the player.`, 7000);
+      }
+    });
+  }
+  wire();
 }
 
 // ----- GILB's clock (src/playerclock.js) -----
@@ -2855,6 +3050,7 @@ function afterRender() {
     if (left < nav.scrollLeft || left + cur.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = left - 16;
   }
   setupSplash();
+  setupAutoEq();
   setupPlaylistEditor();
   document.body.classList.toggle('has-drawer', !!document.querySelector('.drawer'));
   if (state.drawerEnter) { state.drawerEnter = false; document.querySelector('.drawer .close')?.focus(); }
