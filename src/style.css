@@ -675,3 +675,12 @@ textarea.input#cfg { min-height: 360px; }
 .aeq-name { flex: 1 1 180px; min-width: 0; }
 .aeq-name .input { width: 100%; }
 @media (max-width: 760px) { .aeq-grid { grid-template-columns: minmax(0, 1fr); } }
+.aeq-files { display: flex; flex-direction: column; gap: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+.aeq-files-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; font-size: 14px; }
+.aeq-files-head .faint { font-size: 12px; }
+.aeq-flist { display: flex; flex-direction: column; }
+.aeq-frow { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.aeq-frow:last-child { border-bottom: 0; }
+.aeq-frow.over .aeq-fname { color: var(--faint); }
+.aeq-fname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aeq-inuse { margin-left: 6px; padding: 1px 7px; border-radius: var(--r-pill); background: var(--acc); color: var(--acc-ink, #000); font-size: 11px; font-weight: 600; }

@@ -88,6 +88,18 @@ export function setCfgHeadphone(cfg, name) {
   return setCfgKeys(cfg, { eq: 'Headphone', eq_file: name });
 }
 
+/** GILB.CFG with the EQ off and no file: for when the file in use is deleted. */
+export function setCfgEqOff(cfg) {
+  return setCfgKeys(cfg, { eq: 'Off', eq_file: '' });
+}
+
+/** The Headphone file GILB.CFG uses (eq=Headphone and eq_file=), or ''. */
+export function cfgEqFile(cfg) {
+  if (!/^\s*eq\s*=\s*Headphone\s*$/mi.test(cfg || '')) return '';
+  const m = /^\s*eq_file\s*=\s*(.*?)\s*$/m.exec(cfg || '');
+  return m ? m[1] : '';
+}
+
 function setCfgKeys(cfg, want) {
   const lines = (cfg || '').replace(/\r\n/g, '\n').split('\n');
   const done = new Set();

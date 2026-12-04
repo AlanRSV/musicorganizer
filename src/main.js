@@ -26,7 +26,7 @@ import { SPLASH_W, SPLASH_H, SPLASH_BYTES, SPLASH_DIR, SPLASH_NAME, rgb565ToRgba
 import {
   AUTOEQ_BASE, AUTOEQ_SITE, BANDS, GAIN_MAX, EQ_DIR, EQ_NAME_MAX, EQ_LIST_MAX, parseIndex, searchIndex, fixedBandUrl, parametricUrl, pageUrl,
   parseFixedBand, toPlayerGains, setCfgEq, setCfgHeadphone, parseParametric, toPeakingOnly, response, curveError, freqGrid,
-  eqFileName, eqFileText, preampFor,
+  eqFileName, eqFileText, preampFor, setCfgEqOff, cfgEqFile,
 } from './autoeq.js';
 import { TIME_DIR, TIME_NAME, timeFileText } from './playerclock.js';
 const GILBS_LAND = 'https://gilbs-land-production.up.railway.app/';   // themes and layouts live there now
@@ -2695,7 +2695,36 @@ function renderAutoEqCard() {
         </div>
         <div class="aeq-show" id="aeq-show">${aeqShow(p)}</div>
       </div>
+      <div class="aeq-files" id="aeq-files"></div>
     </div>`;
+}
+
+/** The files in GILB/EQ, the one in use marked, each with Use and Delete. */
+async function aeqFiles() {
+  let dir = null;
+  try { dir = await getDir(state.root, EQ_DIR); } catch { /* no folder yet */ }
+  const names = [];
+  if (dir) for await (const [n, h] of dir.entries()) if (h.kind === 'file' && /\.txt$/i.test(n)) names.push(n.slice(0, -4));
+  names.sort((a, b) => a.localeCompare(b));
+  return { dir, names };
+}
+
+async function aeqRenderFiles() {
+  const box = document.getElementById('aeq-files');
+  if (!box) return;
+  const { names } = await aeqFiles();
+  const cur = cfgEqFile(state.cfg).toLowerCase();
+  box.innerHTML = `
+    <div class="aeq-files-head"><b>On the player</b> <span class="mono faint">${EQ_DIR}</span>
+      <span class="faint">${names.length ? `${names.length} file${names.length === 1 ? '' : 's'}${names.length > EQ_LIST_MAX ? `: the player's menu lists only ${EQ_LIST_MAX}` : ''}` : ''}</span></div>
+    ${names.length ? `<div class="aeq-flist">${names.map((n, i) => {
+      const inUse = n.toLowerCase() === cur;
+      return `<div class="aeq-frow${i >= EQ_LIST_MAX ? ' over' : ''}">
+        <span class="aeq-fname">${esc(n)}${inUse ? ' <span class="aeq-inuse">in use</span>' : ''}</span>
+        ${inUse ? '' : `<button type="button" class="btn small" data-aeq-use="${esc(n)}">Use</button>`}
+        <button type="button" class="btn small danger" data-aeq-del="${esc(n)}" aria-label="Delete ${esc(n)}">Delete</button>
+      </div>`;
+    }).join('')}</div>` : '<div class="faint" style="font-size:13px">No Headphone EQ files yet. Pick headphones above and save one.</div>'}`;
 }
 
 function aeqShow(p) {
@@ -2816,6 +2845,7 @@ function setupAutoEq() {
       if (await save(setCfgEq(cfgNow(), p.fixed.gains), `Custom EQ set for ${p.entry.name}`)) {
         toast(`EQ set for ${p.entry.name}. Eject the player: it reads the new settings when it leaves USB mode.`, 7000);
       }
+      aeqRenderFiles();
     });
     const nameIn = document.getElementById('aeq-name');
     nameIn?.addEventListener('change', () => { aeq.pick.name = eqFileName(nameIn.value); nameIn.value = aeq.pick.name; });
@@ -2839,9 +2869,33 @@ function setupAutoEq() {
       if (await save(setCfgHeadphone(cfgNow(), p.name), `${EQ_DIR}/${p.name}.txt, EQ set to Headphone.${many}`)) {
         toast(`Saved ${p.name}. A GILB with Headphone EQ picks it up when you eject the player.${many}`, many ? 10000 : 7000);
       }
+      aeqRenderFiles();
     });
   }
   wire();
+  aeqRenderFiles();
+  document.getElementById('aeq-files').addEventListener('click', async (ev) => {
+    const use = ev.target.closest('[data-aeq-use]')?.dataset.aeqUse;
+    const del = ev.target.closest('[data-aeq-del]')?.dataset.aeqDel;
+    if (use) {
+      if (await save(setCfgHeadphone(cfgNow(), use), `EQ set to Headphone: ${use}`)) toast(`EQ set to ${use}. Eject the player to use it.`);
+      return aeqRenderFiles();
+    }
+    if (!del) return;
+    const inUse = cfgEqFile(cfgNow()).toLowerCase() === del.toLowerCase();
+    if (!confirm(`Delete ${EQ_DIR}/${del}.txt from the player?${inUse ? ' It’s the EQ in use, so the player’s EQ is turned off.' : ''} This can’t be undone.`)) return;
+    if (!(await needWrite())) return;
+    try {
+      const { dir } = await aeqFiles();
+      await dir.removeEntry(`${del}.txt`);
+    } catch (e) {
+      status(`Couldn't delete ${del}.txt: ${e.message}`);
+      return;
+    }
+    if (inUse) await save(setCfgEqOff(cfgNow()), `deleted ${del}.txt, EQ turned off`);
+    else status(`Deleted ${EQ_DIR}/${del}.txt.`);
+    aeqRenderFiles();
+  });
 }
 
 // ----- GILB's clock (src/playerclock.js) -----

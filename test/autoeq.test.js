@@ -156,3 +156,15 @@ test('eqFileText writes AutoEq syntax under the size limit', () => {
 test('setCfgHeadphone sets eq and eq_file', () => {
   assert.equal(setCfgHeadphone('eq=Custom\neq_gains=1,2,3,4,5,6,7,8,9,10\n', 'HD 650'), 'eq=Headphone\neq_gains=1,2,3,4,5,6,7,8,9,10\neq_file=HD 650\n');
 });
+
+import { setCfgEqOff, cfgEqFile } from '../src/autoeq.js';
+
+test('cfgEqFile reads the Headphone file only when eq=Headphone', () => {
+  assert.equal(cfgEqFile('eq=Headphone\neq_file=HD 650\n'), 'HD 650');
+  assert.equal(cfgEqFile('eq=Custom\neq_file=HD 650\n'), '');
+  assert.equal(cfgEqFile('eq=Headphone\neq_file=\n'), '');
+});
+
+test('setCfgEqOff turns the EQ off and clears the file', () => {
+  assert.equal(setCfgEqOff('eq=Headphone\neq_file=HD 650\nclock=24\n'), 'eq=Off\neq_file=\nclock=24\n');
+});
