@@ -3099,9 +3099,10 @@ async function setupSplash() {
     $('sp-save').disabled = true;
     try {
       const d = await getDir(state.root, SPLASH_DIR, true);
-      const [name, other] = splashPick.ani ? [ANI_NAME, SPLASH_NAME] : [SPLASH_NAME, ANI_NAME];
-      await writeFileData(await d.getFileHandle(name, { create: true }), splashPick.ani ? packAni(splashPick.ani.frames) : splashPick.bytes);
-      await d.removeEntry(other).catch(() => {});   // (the player would show an animation before a picture)
+      // the picture, or an animation's first frame: what a GILB without SPLASH.ANI (before 705ef72) shows
+      await writeFileData(await d.getFileHandle(SPLASH_NAME, { create: true }), splashPick.bytes);
+      if (splashPick.ani) await writeFileData(await d.getFileHandle(ANI_NAME, { create: true }), packAni(splashPick.ani.frames));
+      else await d.removeEntry(ANI_NAME).catch(() => {});   // (the player would play an animation before a picture)
     } catch (e) {
       $('sp-save').disabled = false;
       return status(`Couldn’t save it: ${e.message}`);

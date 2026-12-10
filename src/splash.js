@@ -7,7 +7,8 @@
 // player plays once at power-on, at most ANI_MS, before SPLASH.RGB: a 16-byte header ("GANI", u16
 // version 1, u16 frames, u16 320, u16 170, u32 0), then each frame: u16 x, y, w, h (the box that
 // changed since the frame before; 0 x 0: none), u16 the ms until the next frame, u16 0, and that box's
-// RGB565 pixels, rows top down. The first frame is the whole screen. All little-endian.
+// RGB565 pixels, rows top down. The first frame is the whole screen. All little-endian. Its first frame
+// is saved as SPLASH.RGB too, for a GILB from before SPLASH.ANI (705ef72): that one shows it still.
 
 import { packRgb565 } from './covers.js';
 
