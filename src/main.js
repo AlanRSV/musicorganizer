@@ -8,6 +8,7 @@ import {
   listPlaylistFiles,
 } from './fsops.js';
 import { readAll, readTrack, loadCover } from './scan.js';
+import { loadTagCache, saveTagCache } from './tagcache.js';
 import { readPlaylistRows, playlistFileName, rewriteM3u, missingCsv, RECHORD_LISTS } from './playlists.js';
 import { newId, parseM3u, listTitle, resolveEntries, entryLabel, buildListText, limitsFor, checkList, insertAt, moveIds,
   nudgeIds, removeIds, followMoves, History, searchWords, trackMatches } from './plbuild.js';
@@ -209,7 +210,9 @@ async function scan(root) {
   state.leftovers = findLeftovers(entries.dirs);
   state.plFiles = null;
   renderScanning(`Reading tags from ${entries.length} files…`, 0);
-  state.tracks = await readAll(entries, (done, total) => renderScanning(`Reading tags… ${done} of ${total}`, done / total));
+  const tagCache = await loadTagCache(root.name);
+  state.tracks = await readAll(entries, (done, total) => renderScanning(`Reading tags… ${done} of ${total}`, done / total), 6, tagCache);
+  saveTagCache(root.name, tagCache);   // not awaited: only the next scan needs it
   state.cfg = await readCfg(root);
   covers.forEach((u) => u && URL.revokeObjectURL(u));
   covers.clear();

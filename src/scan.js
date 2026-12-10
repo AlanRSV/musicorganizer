@@ -2,12 +2,17 @@
 
 import { parseBlob, selectCover } from 'music-metadata';
 import { PLAYABLE_EXT, extOf } from './rules.js';
+import { toRecord, fromRecord } from './tagcache.js';
 
 function first(v) {
   return Array.isArray(v) ? v[0] : v;
 }
 
-export async function readTrack(entry, id) {
+/**
+ * A track for a file. With `cache` (a Map of path to record, see tagcache.js), a file that hasn't
+ * changed since it was last read takes its tags from there, and a file read now is put in it.
+ */
+export async function readTrack(entry, id, cache = null) {
   const file = await entry.handle.getFile();
   const t = {
     id,
@@ -21,6 +26,8 @@ export async function readTrack(entry, id) {
     format: {},
     error: null,
   };
+  const kept = cache && fromRecord(cache.get(entry.path), file);
+  if (kept) return Object.assign(t, kept);
   try {
     const md = await parseBlob(file, { skipCovers: true, duration: false });
     const c = md.common;
@@ -53,23 +60,34 @@ export async function readTrack(entry, id) {
     // Unsupported containers just get no tags; a broken playable file is worth flagging.
     if (PLAYABLE_EXT.has(extOf(entry.name))) t.error = e.message || String(e);
   }
+  cache?.set(entry.path, toRecord(t, file));
   return t;
 }
 
-/** Read many files with limited concurrency. */
-export async function readAll(entries, onProgress, concurrency = 6) {
+/**
+ * Read many files with limited concurrency. With `cache`, unchanged files come from it, and it
+ * ends up holding exactly the files read (removed files drop out).
+ */
+export async function readAll(entries, onProgress, concurrency = 6, cache = null) {
   const out = new Array(entries.length);
+  const fresh = cache && new Map();
+  const memo = cache && { get: (p) => cache.get(p), set: (p, r) => fresh.set(p, r) };
   let next = 0;
   let finished = 0;
   async function worker() {
     while (next < entries.length) {
       const i = next++;
-      out[i] = await readTrack(entries[i], i + 1);
+      out[i] = await readTrack(entries[i], i + 1, memo);
+      if (fresh && !fresh.has(entries[i].path)) fresh.set(entries[i].path, cache.get(entries[i].path));
       finished++;
       if (finished % 10 === 0 || finished === entries.length) onProgress?.(finished, entries.length);
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, entries.length) }, worker));
+  if (cache) {
+    cache.clear();
+    for (const [p, r] of fresh) cache.set(p, r);
+  }
   return out;
 }
 
