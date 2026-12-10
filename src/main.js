@@ -24,7 +24,8 @@ import { missingFrom, wantedItem, wantedCsv, matchDownloads, targetPath, tagPatc
 import { folderFor } from './handles.js';
 import { writeTags } from './tagwrite.js';
 import { measure, replayGainPatches, decodeRate } from './loudness.js';
-import { SPLASH_W, SPLASH_H, SPLASH_BYTES, SPLASH_DIR, SPLASH_NAME, rgb565ToRgba, renderSplash } from './splash.js';
+import { SPLASH_W, SPLASH_H, SPLASH_BYTES, SPLASH_DIR, SPLASH_NAME, ANI_NAME, ANI_MS, rgb565ToRgba, renderSplash,
+  renderSplashGif, packAni, unpackAni } from './splash.js';
 import {
   AUTOEQ_BASE, AUTOEQ_SITE, BANDS, GAIN_MAX, EQ_DIR, EQ_NAME_MAX, EQ_LIST_MAX, parseIndex, searchIndex, fixedBandUrl, parametricUrl, pageUrl,
   parseFixedBand, toPlayerGains, setCfgEq, setCfgHeadphone, parseParametric, toPeakingOnly, fewerFilters, EQ_FILTERS_DEFAULT, response, curveError, freqGrid,
@@ -2943,7 +2944,9 @@ async function setPlayerClock() {
 }
 
 // ----- GILB's boot splash (src/splash.js) -----
-let splashPick = null;           // { file, mode, bytes, width, height }: a picture chosen, not saved yet
+let splashPick = null;           // { file, mode, bytes, width, height, ani? }: a picture chosen, not saved yet
+                                 // (ani: { frames, ms } for an animated GIF; bytes its first frame)
+let splashAnim = 0;              // the preview's animation: a new number stops the old one
 let splashMode = 'fill';         // fill (crop to the screen) or fit (black bars)
 
 function renderSplashCard() {
@@ -2951,8 +2954,10 @@ function renderSplashCard() {
   return `
     <div class="card" style="display:flex;flex-direction:column;gap:12px">
       <div><b>Boot splash</b>
-        <div class="faint" style="font-size:13px">A picture GILB shows while it starts (until about 0.4 s after you switch it on).
-          Saved as <span class="mono">${SPLASH_DIR}/${SPLASH_NAME}</span> on the player; without it GILB shows its name and build date.</div></div>
+        <div class="faint" style="font-size:13px">A picture GILB shows while it starts (until about 0.4 s after you switch it on), or an
+          animated GIF it plays once (at most ${ANI_MS / 1000} s; any key skips it).
+          Saved as <span class="mono">${SPLASH_DIR}/${SPLASH_NAME}</span> or <span class="mono">${SPLASH_DIR}/${ANI_NAME}</span> on the player;
+          without one GILB shows its name and build date.</div></div>
       <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start">
         <div style="display:flex;flex-direction:column;gap:6px;min-width:0">
           <span class="faint" style="font-size:12px" id="sp-label">On the player now</span>
@@ -2961,7 +2966,7 @@ function renderSplashCard() {
         <div style="display:flex;flex-direction:column;gap:10px;min-width:220px;flex:1">
           <div id="sp-drop" class="dropzone" tabindex="0" role="button">
             <b>Drop a picture here, paste one (Ctrl+V), or click to choose</b>
-            <div class="faint" style="font-size:13px">Any size: JPEG, PNG or WebP. The preview shows it as the player will (its 16-bit colour).</div>
+            <div class="faint" style="font-size:13px">Any size: JPEG, PNG, WebP or an animated GIF. The preview shows it as the player will (its 16-bit colour).</div>
           </div>
           <input type="file" id="sp-file" accept="image/*" hidden>
           <div class="chips">
@@ -2985,7 +2990,21 @@ async function setupSplash() {
   const $ = (id) => document.getElementById(id);
   const status = (t) => { $('sp-status').textContent = t; };
   const show = (bytes) => cv.getContext('2d').putImageData(new ImageData(rgb565ToRgba(bytes), SPLASH_W, SPLASH_H), 0, 0);
+  const animate = (frames) => {  // the frames in a loop, a second's pause between runs, until something else is shown
+    const me = ++splashAnim;
+    let i = 0;
+    const step = () => {
+      if (me !== splashAnim || !cv.isConnected) return;
+      show(frames[i].bytes);
+      const ms = frames[i].ms;
+      i = (i + 1) % frames.length;
+      setTimeout(step, i ? ms : ms + 1000);
+    };
+    step();
+  };
+  const stop = () => { splashAnim++; };
   const textSplash = () => {     // what GILB shows without a picture
+    stop();
     const g = cv.getContext('2d');
     g.fillStyle = '#000';
     g.fillRect(0, 0, SPLASH_W, SPLASH_H);
@@ -2998,16 +3017,33 @@ async function setupSplash() {
     g.fillText('(build date)', SPLASH_W / 2, 118);
   };
   const preview = () => {
-    show(splashPick.bytes);
+    const a = splashPick.ani;
+    if (a) animate(a.frames);
+    else { stop(); show(splashPick.bytes); }
     $('sp-label').textContent = 'Preview (not saved yet)';
     $('sp-save').disabled = false;
     status(`${splashPick.width} × ${splashPick.height}${splashPick.mode === 'fill' &&
-      Math.abs(splashPick.width / splashPick.height - SPLASH_W / SPLASH_H) > 0.01 ? ', cropped to the screen' : ''}.`);
+      Math.abs(splashPick.width / splashPick.height - SPLASH_W / SPLASH_H) > 0.01 ? ', cropped to the screen' : ''}${a
+      ? `; animated, ${(a.ms / 1000).toFixed(1)} s${a.ms > ANI_MS ? `: the player plays the first ${ANI_MS / 1000} s` : ''}` : ''}.`);
   };
 
-  // what the player has now
-  let onPlayer = false;
+  // what the player has now: SPLASH.ANI first (the player plays it before SPLASH.RGB)
+  let onPlayer = false, aniOnPlayer = false;
   try {
+    const d = await getDir(state.root, SPLASH_DIR);
+    const frames = unpackAni(new Uint8Array(await (await (await d.getFileHandle(ANI_NAME)).getFile()).arrayBuffer()));
+    onPlayer = aniOnPlayer = true;
+    if (!splashPick) {
+      if (frames) {
+        animate(frames);
+        $('sp-label').textContent = 'On the player now (animated)';
+      } else {
+        textSplash();
+        status(`${ANI_NAME} isn’t one the player can play: it ignores it.`);
+      }
+    }
+  } catch { /* none */ }
+  if (!aniOnPlayer) try {
     const d = await getDir(state.root, SPLASH_DIR);
     const f = await (await d.getFileHandle(SPLASH_NAME)).getFile();
     onPlayer = true;
@@ -3031,7 +3067,9 @@ async function setupSplash() {
     if (file.type && !file.type.startsWith('image/')) return status('That isn’t an image.');
     status('Reading the picture…');
     try {
-      splashPick = { file, mode, ...(await renderSplash(file, mode)) };
+      const gif = file.type === 'image/gif' ? await renderSplashGif(file, mode) : null;
+      splashPick = gif ? { file, mode, bytes: gif.frames[0].bytes, width: gif.width, height: gif.height, ani: gif }
+        : { file, mode, ...(await renderSplash(file, mode)) };
     } catch {
       return status('Couldn’t read that picture. Try a JPEG or PNG.');
     }
@@ -3061,7 +3099,9 @@ async function setupSplash() {
     $('sp-save').disabled = true;
     try {
       const d = await getDir(state.root, SPLASH_DIR, true);
-      await writeFileData(await d.getFileHandle(SPLASH_NAME, { create: true }), splashPick.bytes);
+      const [name, other] = splashPick.ani ? [ANI_NAME, SPLASH_NAME] : [SPLASH_NAME, ANI_NAME];
+      await writeFileData(await d.getFileHandle(name, { create: true }), splashPick.ani ? packAni(splashPick.ani.frames) : splashPick.bytes);
+      await d.removeEntry(other).catch(() => {});   // (the player would show an animation before a picture)
     } catch (e) {
       $('sp-save').disabled = false;
       return status(`Couldn’t save it: ${e.message}`);
@@ -3072,10 +3112,13 @@ async function setupSplash() {
     status('Saved. GILB shows it the next time it starts.');
   });
   $('sp-remove').addEventListener('click', async () => {
-    if (!confirm(`Remove ${SPLASH_DIR}/${SPLASH_NAME} from the player? GILB goes back to its text splash.`)) return;
+    if (!confirm(`Remove the boot splash from the player? GILB goes back to its text splash.`)) return;
     if (!(await needWrite())) return;
     try {
-      await (await getDir(state.root, SPLASH_DIR)).removeEntry(SPLASH_NAME);
+      const d = await getDir(state.root, SPLASH_DIR);
+      let gone = 0;
+      for (const n of [SPLASH_NAME, ANI_NAME]) gone += await d.removeEntry(n).then(() => 1, () => 0);
+      if (!gone) throw new Error('it isn’t there');
     } catch (e) {
       return status(`Couldn’t remove it: ${e.message}`);
     }

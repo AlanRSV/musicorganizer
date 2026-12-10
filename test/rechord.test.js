@@ -511,3 +511,26 @@ test('player clock: TIME.TXT holds the local time GILB reads', async () => {
   assert.equal(timeFileText(new Date(2026, 10, 23, 7, 5, 9)), '2026-11-23 07:05:09\r\n');
   assert.equal(`${TIME_DIR}/${TIME_NAME}`, 'GILB/TIME.TXT');
 });
+
+test('boot splash: SPLASH.ANI keeps only what changed and unpacks to the same frames', async () => {
+  const { packAni, unpackAni, SPLASH_BYTES, SPLASH_W, ANI_MS } = await import('../src/splash.js');
+  const a = new Uint8Array(SPLASH_BYTES).fill(7);
+  const b = a.slice(); b[(10 * SPLASH_W + 20) * 2] = 1; b[(12 * SPLASH_W + 25) * 2 + 1] = 2;   // a 6 x 3 box
+  const ani = packAni([{ bytes: a, ms: 100 }, { bytes: b, ms: 120 }, { bytes: b, ms: 80 }]);
+  const dv = new DataView(ani.buffer);
+  assert.equal(String.fromCharCode(...ani.subarray(0, 4)), 'GANI');
+  assert.equal(dv.getUint16(6, true), 3);
+  const f2 = 16 + 12 + SPLASH_BYTES;
+  assert.deepEqual([0, 1, 2, 3, 4].map((k) => dv.getUint16(f2 + k * 2, true)), [20, 10, 6, 3, 120]);
+  const f3 = f2 + 12 + 6 * 3 * 2;
+  assert.deepEqual([2, 3].map((k) => dv.getUint16(f3 + k * 2, true)), [0, 0]);   // nothing changed
+  assert.equal(ani.length, f3 + 12);
+  const back = unpackAni(ani);
+  assert.equal(back.length, 3);
+  assert.deepEqual([...back[1].bytes], [...b]);
+  assert.equal(back[2].ms, 80);
+  assert.equal(unpackAni(ani.subarray(0, ani.length - 1)), null);
+  // past ANI_MS nothing more is kept
+  const many = Array.from({ length: 50 }, () => ({ bytes: a, ms: 100 }));
+  assert.equal(new DataView(packAni(many).buffer).getUint16(6, true), ANI_MS / 100);
+});
