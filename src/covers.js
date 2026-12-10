@@ -97,3 +97,39 @@ export function coverPlan(plan, tracks, coverDirs) {
   const fill = [...received].filter((d) => !hasAfter.has(d)).sort();
   return { follow, remove, fill };
 }
+
+/** Picture files in an album folder (cover.jpg, Folder.png, scans…): any case on disk. */
+export const isPicture = (name) => /\.(jpe?g|png|webp|gif|bmp)$/i.test(name);
+
+/**
+ * Where an album folder's pictures go when `plan` ([{ from, to }]) moves the audio `tracks`.
+ * `pictures`: Map of folder -> picture file names in it now.
+ *   copies: [{ from, to, name }]  each picture of a folder whose audio moved, into every folder that
+ *                                 audio went to (a split album gets the picture in each part)
+ *   clear:  [dir]                 folders that keep none of their own audio: once every copy of
+ *                                 their pictures is in place, the originals go
+ * A folder that keeps some of its audio keeps its pictures (and its moved audio gets copies).
+ */
+export function picturePlan(plan, tracks, pictures) {
+  const moved = new Map(plan.map((m) => [m.from, m.to]));
+  const stays = new Set();
+  const dests = new Map();
+  for (const t of tracks) {
+    const to = moved.get(t.path);
+    const dest = to === undefined ? t.dir : dirOf(to);
+    if (dest === t.dir) stays.add(t.dir);
+    else {
+      if (!dests.has(t.dir)) dests.set(t.dir, new Set());
+      dests.get(t.dir).add(dest);
+    }
+  }
+  const copies = [];
+  const clear = [];
+  for (const [src, ds] of [...dests].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const names = (pictures.get(src) || []).filter(isPicture);
+    if (!names.length) continue;
+    for (const to of [...ds].sort()) for (const name of names) copies.push({ from: src, to, name });
+    if (!stays.has(src)) clear.push(src);
+  }
+  return { copies, clear };
+}

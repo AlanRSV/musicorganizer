@@ -12,8 +12,8 @@ import { loadTagCache, saveTagCache } from './tagcache.js';
 import { readPlaylistRows, playlistFileName, rewriteM3u, missingCsv, RECHORD_LISTS } from './playlists.js';
 import { newId, parseM3u, listTitle, resolveEntries, entryLabel, buildListText, limitsFor, checkList, insertAt, moveIds,
   nudgeIds, removeIds, followMoves, History, searchWords, trackMatches } from './plbuild.js';
-import { coverPlan, COVER_NAME, COVER_HI_NAME, COVER_FILE, COVER_MAX } from './covers.js';
-import { makeCovers, applyCoverPlan, prepareCover, setAlbumCover, folderImageUrl, albumHasCover } from './coverart.js';
+import { coverPlan, picturePlan, isPicture, COVER_NAME, COVER_HI_NAME, COVER_FILE, COVER_MAX } from './covers.js';
+import { makeCovers, applyCoverPlan, applyPicturePlan, prepareCover, setAlbumCover, folderImageUrl, albumHasCover } from './coverart.js';
 import { searchAlbums, downloadCover, coverUrls, rankMatches } from './coversearch.js';
 import { mountPlayer, playerDebug } from './player.js';
 import { detectNaming, findLeftovers } from './naming.js';
@@ -58,6 +58,7 @@ const state = {
   fw: firmwareOf(localStorage.getItem('echo.firmware')),   // which player firmware the folder is for
   coverDirs: new Set(),      // folders holding GILB's covers (cover112.rgb)
   keepCovers: true,          // Organize: covers follow their albums (GILB)
+  pictures: new Map(),       // folder -> its picture files (cover.jpg…): Organize moves them with the album
   moveUnsupported: true,
   cleanEmpty: true,
   busy: false,
@@ -207,6 +208,7 @@ async function scan(root) {
   if (found) setFirmware(found);
   const entries = await walk(root, (n) => renderScanning(`Found ${n} files…`, 0));
   state.coverDirs = entries.coverDirs;
+  state.pictures = new Map([...entries.dirs].map(([d, x]) => [d, x.files.filter(isPicture)]).filter(([, f]) => f.length));
   state.leftovers = findLeftovers(entries.dirs);
   state.plFiles = null;
   renderScanning(`Reading tags from ${entries.length} files…`, 0);
@@ -2551,7 +2553,7 @@ function renderOrganize() {
         </div>
       </div>
       <div class="progress" id="apply-progress" hidden><div></div></div>
-      <div class="muted" style="font-size:13px;margin-top:-8px">Only music files move${state.fw.id === 'rechord' && state.keepCovers ? ' (and their covers)' : ''}. Playlists in this folder${state.fw.listsDir ? ` and in ${state.fw.listsDir}/` : ''} are updated to the new paths. The player’s resume point may reset afterwards.</div>
+      <div class="muted" style="font-size:13px;margin-top:-8px">Only music files move, with their album's pictures (cover.jpg and the like)${state.fw.id === 'rechord' && state.keepCovers ? ' and Now Playing covers' : ''}. Playlists in this folder${state.fw.listsDir ? ` and in ${state.fw.listsDir}/` : ''} are updated to the new paths. The player’s resume point may reset afterwards.</div>
       <div class="moves" role="table" aria-label="Planned moves">
         <div class="moves-h" role="row"><span class="label" role="columnheader">Now</span><span aria-hidden="true"></span><span class="label" role="columnheader">After</span></div>
         ${shown.map((m) => `<div class="move lazy" role="row"><span class="from mono" role="cell">${esc(m.from)}</span><span class="arrow" aria-hidden="true">→</span><span class="to mono" role="cell">${pathDiff(m.from, m.to)}${/ \(\d+\)\.[^./]+$/.test(m.to) ? ' <span class="pl-flag likely">renamed: a file there has this name</span>' : ''}</span></div>`).join('')}
@@ -3292,6 +3294,12 @@ async function applyOrganize(btn) {
   const before = state.tracks;
   const { done, failed } = await applyPlan(state.root, plan, (n, total) => { bar.firstElementChild.style.width = `${(n / total) * 100}%`; });
   const moves = new Map(done.map((m) => [m.from, m.to]));
+  // An album's pictures (cover.jpg and the like) go with its music, whatever the firmware: before
+  // empty folders are removed, and before GILB covers are made, which are drawn from them.
+  let pres = { copied: 0, cleared: 0, kept: [] };
+  if (done.length) {
+    try { pres = await applyPicturePlan(state.root, picturePlan(done, before, state.pictures)); } catch (e) { console.error('pictures', e); }
+  }
   // Covers go with their albums before empty folders are removed (a folder with only its old cover
   // left in it isn't empty); new ones are made once the tracks have been read again.
   const withCovers = state.fw.id === 'rechord' && state.keepCovers;
@@ -3347,7 +3355,9 @@ async function applyOrganize(btn) {
   }
   render();
   const coverNote = cres.followed || made ? `, ${cres.followed + made} cover${cres.followed + made === 1 ? '' : 's'} kept or made` : '';
-  toast(`Moved ${done.length} file${done.length === 1 ? '' : 's'}${coverNote}${removed ? `, removed ${removed} empty folder${removed === 1 ? '' : 's'}` : ''}${updated ? `, updated ${updated} playlist file${updated === 1 ? '' : 's'}` : ''}${failed.length ? `. ${failed.length} failed: ${failed[0].error}` : '.'}`, 6000);
+  const picNote = pres.copied ? `, ${pres.copied} picture${pres.copied === 1 ? '' : 's'} moved with ${pres.copied === 1 ? 'its album' : 'their albums'}` : '';
+  const keptNote = pres.kept.length ? ` A picture stayed in ${pres.kept[0]}${pres.kept.length > 1 ? ` and ${pres.kept.length - 1} more` : ''}: the new folder already has a different one with that name.` : '';
+  toast(`Moved ${done.length} file${done.length === 1 ? '' : 's'}${picNote}${coverNote}${removed ? `, removed ${removed} empty folder${removed === 1 ? '' : 's'}` : ''}${updated ? `, updated ${updated} playlist file${updated === 1 ? '' : 's'}` : ''}${failed.length ? `. ${failed.length} failed: ${failed[0].error}` : '.'}${keptNote}`, 6000);
 }
 
 async function fixIssue(issue) {

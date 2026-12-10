@@ -259,3 +259,53 @@ export async function applyCoverPlan(root, { follow, remove }, existing) {
   }
   return res;
 }
+
+/**
+ * Carry out picturePlan(): copy each picture into the folders its album's audio went to, then, in
+ * the folders that keep none of their audio, delete the originals whose copies are all in place.
+ * A folder that already has a picture of that name keeps its own: it counts as in place when it's
+ * the same size (the same picture, as when two discs of one album meet), otherwise the original
+ * stays where it was, so nothing is lost. Returns { copied, cleared, kept: [dir] }.
+ */
+export async function applyPicturePlan(root, { copies, clear }) {
+  const res = { copied: 0, cleared: 0, kept: [] };
+  const listings = new Map();   // folder -> Map(lower-case name -> file handle)
+  const listing = async (dir, create) => {
+    if (listings.has(dir)) return listings.get(dir);
+    const d = await getDir(root, dir, create);
+    const m = new Map();
+    for await (const [n, h] of d.entries()) if (h.kind === 'file') m.set(n.toLowerCase(), h);
+    const out = { d, m };
+    listings.set(dir, out);
+    return out;
+  };
+  const missed = new Set();     // "dir/name" of originals with a copy not in place
+  for (const c of copies) {
+    try {
+      const src = (await listing(c.from)).m.get(c.name.toLowerCase());
+      if (!src) continue;
+      const file = await src.getFile();
+      const dst = await listing(c.to, true);
+      const there = dst.m.get(c.name.toLowerCase());
+      if (there) {
+        if ((await there.getFile()).size !== file.size) missed.add(`${c.from}/${c.name}`);
+        continue;
+      }
+      const h = await dst.d.getFileHandle(c.name, { create: true });
+      await writeFileData(h, new Uint8Array(await file.arrayBuffer()));
+      dst.m.set(c.name.toLowerCase(), h);
+      res.copied++;
+    } catch {
+      missed.add(`${c.from}/${c.name}`);
+    }
+  }
+  for (const dir of clear) {
+    let left = false;
+    for (const name of new Set(copies.filter((c) => c.from === dir).map((c) => c.name))) {
+      if (missed.has(`${dir}/${name}`)) { left = true; continue; }
+      try { await (await listing(dir)).d.removeEntry(name); res.cleared++; } catch { left = true; }
+    }
+    if (left) res.kept.push(dir);
+  }
+  return res;
+}
