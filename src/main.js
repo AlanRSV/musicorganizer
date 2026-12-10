@@ -9,6 +9,7 @@ import {
 } from './fsops.js';
 import { readAll, readTrack, loadCover } from './scan.js';
 import { loadTagCache, saveTagCache } from './tagcache.js';
+import { undoMoves } from './undoplan.js';
 import { readPlaylistRows, playlistFileName, rewriteM3u, missingCsv, RECHORD_LISTS } from './playlists.js';
 import { newId, parseM3u, listTitle, resolveEntries, entryLabel, buildListText, limitsFor, checkList, insertAt, moveIds,
   nudgeIds, removeIds, followMoves, History, searchWords, trackMatches } from './plbuild.js';
@@ -2538,6 +2539,11 @@ function renderOrganize() {
         <label><input type="checkbox" id="opt-clean" ${state.cleanEmpty ? 'checked' : ''}>Remove folders left empty</label>
         ${state.fw.id === 'rechord' ? `<label><input type="checkbox" id="opt-covers" ${state.keepCovers ? 'checked' : ''}>Keep Now Playing covers with their albums</label>` : ''}
       </div>
+      <div class="org-undo faint" style="font-size:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <span>Undo an earlier Organize: load the change list you downloaded before applying it.</span>
+        <button class="btn small" data-action="undo-plan" ${state.busy ? 'disabled' : ''}>Load change list…</button>
+        <input type="file" id="undo-file" accept=".csv,text/csv" hidden>
+      </div>
     </div>
     ${plan.length ? `
       <div class="applybar">
@@ -3150,6 +3156,11 @@ function afterRender() {
   document.getElementById('opt-unsupported')?.addEventListener('change', (e) => { state.moveUnsupported = e.target.checked; render(); });
   document.getElementById('opt-clean')?.addEventListener('change', (e) => { state.cleanEmpty = e.target.checked; });
   document.getElementById('opt-covers')?.addEventListener('change', (e) => { state.keepCovers = e.target.checked; render(); });
+  document.getElementById('undo-file')?.addEventListener('change', (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (f) undoFromList(f);
+  });
   const device = document.getElementById('device');
   if (device) {
     mountPlayer(device, { getTracks: () => state.tracks, rootName: state.root?.name || 'Internal' });
@@ -3255,6 +3266,7 @@ app.addEventListener('click', async (e) => {
   if (d.nameFix) return fixNaming(state.naming[Number(d.nameFix)]);
   if (d.fix) return fixIssue(state.issues[Number(d.fix)]);
   if (d.action === 'export-plan') return exportPlan();
+  if (d.action === 'undo-plan') return document.getElementById('undo-file')?.click();
   if (d.action === 'apply') return applyOrganize(el);
   if (d.action === 'save-cfg') return saveCfg();
   if (d.action === 'covers-missing') return runCovers(false);
@@ -3282,17 +3294,31 @@ function exportPlan() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-async function applyOrganize(btn) {
-  const plan = currentPlan();
+/**
+ * Undo an earlier Organize from its change list: each file goes back where the list says it was,
+ * through the same steps as Apply (pictures and covers along, empty folders removed, playlists updated).
+ */
+async function undoFromList(file) {
+  const r = undoMoves(await file.text(), state.tracks);
+  if (r.bad) return toast(`“${file.name}” isn’t a change list: Organize’s “Download change list” saves one.`, 6000);
+  const skipped = [r.gone && `${fmtNum(r.gone)} no longer where the list put ${r.gone === 1 ? 'it' : 'them'}`,
+    r.blocked && `${fmtNum(r.blocked)} whose old place is taken`].filter(Boolean).join(', ');
+  if (!r.plan.length) return toast(`Nothing to put back${skipped ? `: ${skipped}` : ''}.`, 6000);
+  if (!confirm(`Put ${fmtNum(r.plan.length)} file${r.plan.length === 1 ? '' : 's'} back where ${r.plan.length === 1 ? 'it was' : 'they were'} in “${state.root.name}”?${skipped ? ` (Skipped: ${skipped}.)` : ''}`)) return;
+  await applyOrganize(null, r.plan);
+}
+
+async function applyOrganize(btn, undo = null) {
+  const plan = undo || currentPlan();
   if (!plan.length) return;
-  if (!confirm(`Move or rename ${plan.length} files in “${state.root.name}”? Download the change list first if you want a record.`)) return;
+  if (!undo && !confirm(`Move or rename ${plan.length} files in “${state.root.name}”? Download the change list first if you want a record.`)) return;
   if (!(await needWrite())) return;
   state.busy = true;
-  btn.disabled = true;
+  if (btn) btn.disabled = true;
   const bar = document.getElementById('apply-progress');
-  bar.hidden = false;
+  if (bar) bar.hidden = false;
   const before = state.tracks;
-  const { done, failed } = await applyPlan(state.root, plan, (n, total) => { bar.firstElementChild.style.width = `${(n / total) * 100}%`; });
+  const { done, failed } = await applyPlan(state.root, plan, (n, total) => { if (bar) bar.firstElementChild.style.width = `${(n / total) * 100}%`; });
   const moves = new Map(done.map((m) => [m.from, m.to]));
   // An album's pictures (cover.jpg and the like) go with its music, whatever the firmware: before
   // empty folders are removed, and before GILB covers are made, which are drawn from them.
@@ -3357,7 +3383,7 @@ async function applyOrganize(btn) {
   const coverNote = cres.followed || made ? `, ${cres.followed + made} cover${cres.followed + made === 1 ? '' : 's'} kept or made` : '';
   const picNote = pres.copied ? `, ${pres.copied} picture${pres.copied === 1 ? '' : 's'} moved with ${pres.copied === 1 ? 'its album' : 'their albums'}` : '';
   const keptNote = pres.kept.length ? ` A picture stayed in ${pres.kept[0]}${pres.kept.length > 1 ? ` and ${pres.kept.length - 1} more` : ''}: the new folder already has a different one with that name.` : '';
-  toast(`Moved ${done.length} file${done.length === 1 ? '' : 's'}${picNote}${coverNote}${removed ? `, removed ${removed} empty folder${removed === 1 ? '' : 's'}` : ''}${updated ? `, updated ${updated} playlist file${updated === 1 ? '' : 's'}` : ''}${failed.length ? `. ${failed.length} failed: ${failed[0].error}` : '.'}${keptNote}`, 6000);
+  toast(`${undo ? 'Put back' : 'Moved'} ${done.length} file${done.length === 1 ? '' : 's'}${picNote}${coverNote}${removed ? `, removed ${removed} empty folder${removed === 1 ? '' : 's'}` : ''}${updated ? `, updated ${updated} playlist file${updated === 1 ? '' : 's'}` : ''}${failed.length ? `. ${failed.length} failed: ${failed[0].error}` : '.'}${keptNote}`, 6000);
 }
 
 async function fixIssue(issue) {
